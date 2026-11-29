@@ -9,6 +9,7 @@ dependency DLLs beside it and PCSX2's `resources` folder under it.
 | `Ps2xGS.cpp` | The DLL: PCSX2's GS runner (`pcsx2-gsrunner/Main.cpp`) with a C API instead of a GS dump player |
 | `ps2x_gs_api.h` | The C API the runtime calls (`gs_pcsx2_backend.cpp`) |
 | `CMakeLists.txt` | The `ps2x-gs` target, added to PCSX2's own build |
+| `merge_sprite_tiling.inc` | A check added to PCSX2's merge sprite, so it only merges sprites that cover every pixel between them. CMakeLists.txt compiles `GSRendererHW.cpp` with it from a copy in the build folder; the PCSX2 tree is not changed |
 | `build-dependencies-gs.bat` | A trimmed copy of PCSX2's `build-dependencies.bat`: only what the GS needs |
 | `build-ps2x-gs.bat` | Configures and builds the DLL, and copies it with its dependencies into the runner's folder |
 
