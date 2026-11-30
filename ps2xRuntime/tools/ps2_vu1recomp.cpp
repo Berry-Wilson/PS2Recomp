@@ -387,8 +387,20 @@ static const uint32_t vu1MacSignBits[16] = {0x00u, 0x80u, 0x40u, 0xC0u, 0x20u, 0
     // A flag write is visible 4 cycles after issue. Pair-distance >= 4 guarantees >= 4 cycles,
     // so a writer W is unobservable if on every path another writer W' comes at least 4 pairs
     // before any flag reader, and before the path leaves the analysed code.
+    // Debug: why flagsLive said live (set when non-null).
+    std::string *g_flagWhy = nullptr;
     bool flagsLive(const ImageAnalysis &an, uint32_t writerPc)
     {
+        auto why = [&](const char *what, uint32_t pc)
+        {
+            if (g_flagWhy)
+            {
+                char buf[64];
+                std::snprintf(buf, sizeof(buf), "%s@%04x", what, pc);
+                *g_flagWhy = buf;
+            }
+            return true;
+        };
         constexpr uint8_t kNoKiller = 0xFFu;
         std::set<std::pair<uint64_t, uint8_t>> visited;
         std::vector<std::pair<FlowState, uint8_t>> work;
@@ -401,7 +413,7 @@ static const uint32_t vu1MacSignBits[16] = {0x00u, 0x80u, 0x40u, 0xC0u, 0x20u, 0
             bool pathEnd = false;
             successors(an, start, next, pathEnd);
             if (pathEnd)
-                return true;
+                return why(start.pending == PendDynamic ? "jump" : start.pending == PendEnd ? "end" : "exit", start.pc);
             for (const auto &n : next)
                 work.push_back({n, kNoKiller});
         }
@@ -415,7 +427,7 @@ static const uint32_t vu1MacSignBits[16] = {0x00u, 0x80u, 0x40u, 0xC0u, 0x20u, 0
                 continue;
             const A::Decoded &d = an.pairs.at(state.pc);
             if (isFlagReader(d.lower))
-                return true;
+                return why("reader", state.pc);
             uint8_t k = killerDistance;
             if (k == kNoKiller && isFlagWriter(d.upper))
                 k = 0u;
@@ -423,7 +435,7 @@ static const uint32_t vu1MacSignBits[16] = {0x00u, 0x80u, 0x40u, 0xC0u, 0x20u, 0
             bool pathEnd = false;
             successors(an, state, next, pathEnd);
             if (pathEnd)
-                return true;
+                return why(state.pending == PendDynamic ? "jump" : state.pending == PendEnd ? "end" : "exit", state.pc);
             for (const auto &n : next)
                 work.push_back({n, k == kNoKiller ? kNoKiller : static_cast<uint8_t>(k + 1u)});
         }
@@ -527,6 +539,15 @@ static const uint32_t vu1MacSignBits[16] = {0x00u, 0x80u, 0x40u, 0xC0u, 0x20u, 0
             ++an.writers;
             if (!an.stickyObservable && stickyLiveWriters.count(pc) == 0u && !flagsLive(an, pc))
                 an.deadFlagWriters.insert(pc);
+            else if (std::getenv("PS2X_VU1RECOMP_WHY"))
+            {
+                std::string reason = an.stickyObservable ? "sticky-observable" : stickyLiveWriters.count(pc) ? "sticky" : "";
+                g_flagWhy = &reason;
+                if (reason.empty())
+                    flagsLive(an, pc);
+                g_flagWhy = nullptr;
+                std::fprintf(stderr, "flaglive %04x %s\n", pc, reason.c_str());
+            }
         }
         return an;
     }
