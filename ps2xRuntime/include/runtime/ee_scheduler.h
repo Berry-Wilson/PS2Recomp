@@ -454,7 +454,11 @@ private:
 
     mutable std::mutex m_eventMutex;
     std::condition_variable m_eventCv;
-    std::deque<EeEvent> m_events;
+    std::vector<EeEvent> m_events;
+    // processPendingEvents swaps m_events with this and clears it after use, so neither buffer
+    // is reallocated on every pass (only used by the outermost call; see m_eventDrainDepth).
+    std::vector<EeEvent> m_eventScratch;
+    uint32_t m_eventDrainDepth = 0u;
     std::vector<ScheduledEvent> m_deadlines;
     std::deque<GuestInvocation> m_pendingInvocations;
     uint64_t m_eventSequence = 0;

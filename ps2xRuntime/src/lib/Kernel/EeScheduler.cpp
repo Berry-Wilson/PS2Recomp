@@ -1959,14 +1959,30 @@ void EeScheduler::processPendingEvents()
             dispatchIrq(false, 9u + timer);
         }
     }
-    std::deque<EeEvent> pending;
     {
-        std::lock_guard lock(m_eventMutex);
-        pending.swap(m_events);
-    }
-    for (const EeEvent &event : pending)
-    {
-        processEvent(event);
+        // A nested call (an event handler that reaches a checkpoint) gets its own list.
+        std::vector<EeEvent> nested;
+        std::vector<EeEvent> &pending = m_eventDrainDepth == 0u ? m_eventScratch : nested;
+        ++m_eventDrainDepth;
+        struct DrainGuard
+        {
+            std::vector<EeEvent> &list;
+            uint32_t &depth;
+            ~DrainGuard()
+            {
+                list.clear();
+                --depth;
+            }
+        } guard{pending, m_eventDrainDepth};
+        {
+            std::lock_guard lock(m_eventMutex);
+            if (!m_events.empty())
+                pending.swap(m_events);
+        }
+        for (const EeEvent &event : pending)
+        {
+            processEvent(event);
+        }
     }
 
     {
@@ -1981,6 +1997,14 @@ void EeScheduler::processPendingEvents()
 
 void EeScheduler::processDueDeadlines()
 {
+    // Fast path: m_nextDeadlineCycle is the earliest deadline cycle (kept up to date under the
+    // lock by every change to m_deadlines), so nothing can be due before it. Skips the lock and
+    // the clock read; the EE passes through here on every dispatch.
+    {
+        const uint64_t nextCycle = m_nextDeadlineCycle.load(std::memory_order_acquire);
+        if (nextCycle == 0u || m_eeCycle < nextCycle)
+            return;
+    }
     for (;;)
     {
         std::vector<ScheduledEvent> due;
