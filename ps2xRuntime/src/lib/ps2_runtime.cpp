@@ -966,13 +966,25 @@ static bool WriteFrameBmp(const char *path, const uint8_t *rgba, uint32_t width,
     return std::fclose(f) == 0 && ok;
 }
 
-// F12 saves screenshots/screenshotNNN.png in the working directory. Like raylib's own F12, numbering
-// restarts at 000 each run, overwriting older shots.
+// F12 saves screenshots/screenshotNNN.png in the working directory, numbered after the highest
+// screenshot already there, so shots from earlier runs are never overwritten.
 static std::filesystem::path NextScreenshotPath()
 {
-    static int s_counter = 0;
+    static int s_counter = -1;
     std::error_code ec;
     std::filesystem::create_directories("screenshots", ec);
+    if (s_counter < 0)
+    {
+        s_counter = 0;
+        for (const auto &entry : std::filesystem::directory_iterator("screenshots", ec))
+        {
+            const std::string file = entry.path().filename().string();
+            int number = 0;
+            char ext[8] = {};
+            if (std::sscanf(file.c_str(), "screenshot%d.%7s", &number, ext) == 2 && number >= s_counter)
+                s_counter = number + 1;
+        }
+    }
     char name[32];
     std::snprintf(name, sizeof(name), "screenshot%03d.png", s_counter++);
     return std::filesystem::absolute(std::filesystem::path("screenshots") / name, ec);
