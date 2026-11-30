@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstring>
 #include <vector>
 #include <xmmintrin.h>
 
@@ -15,12 +16,22 @@ namespace vu1n
             return blocks[static_cast<int>(unit)];
         }
 
+        // Micro memory is compared with the copy the table was built from in chunks of this size;
+        // only the slots whose blocks overlap a changed chunk are matched again.
+        constexpr uint32_t kChunk = 64u;
+
         struct Table
         {
             BlockFn fns[kDataSize / 8u]{};
             const uint8_t *code = nullptr;
             uint64_t generation = 0;
             bool valid = false;
+            uint32_t codeSize = 0;
+            uint8_t built[kDataSize]{};                    // micro memory the slots were matched against
+            std::vector<std::vector<const BlockDesc *>> byPc; // per slot, its blocks in registration order
+            std::vector<std::vector<uint16_t>> chunkSlots;    // per chunk, the slots with a block over it
+            std::vector<uint16_t> dirty;
+            std::vector<uint8_t> isDirty;
         };
 
         Table &table(Unit unit)
@@ -29,14 +40,74 @@ namespace vu1n
             return t[static_cast<int>(unit)];
         }
 
-        void rebuild(Unit unit, Table &t, const uint8_t *code, uint64_t generation)
+        void indexBlocks(Unit unit, Table &t)
         {
-            std::fill(std::begin(t.fns), std::end(t.fns), nullptr);
+            t.codeSize = unit == Unit::VU1 ? kDataSize : 0x1000u;
+            t.byPc.assign(kDataSize / 8u, {});
+            t.chunkSlots.assign(kDataSize / kChunk, {});
+            t.isDirty.assign(kDataSize / 8u, 0);
             for (const BlockDesc *block : registry(unit))
             {
-                BlockFn &slot = t.fns[block->pc >> 3];
-                if (slot == nullptr && std::memcmp(code + block->pc, block->words, block->pairs * 8u) == 0)
-                    slot = block->fn;
+                const uint32_t slot = block->pc >> 3;
+                t.byPc[slot].push_back(block);
+                const uint32_t last = std::min(block->pc + block->pairs * 8u, t.codeSize) - 1u;
+                for (uint32_t chunk = block->pc / kChunk; chunk <= last / kChunk; ++chunk)
+                {
+                    std::vector<uint16_t> &slots = t.chunkSlots[chunk];
+                    if (slots.empty() || slots.back() != slot)
+                        slots.push_back(static_cast<uint16_t>(slot));
+                }
+            }
+        }
+
+        // The first registered block at this slot that matches micro memory, as a full rebuild picks.
+        void matchSlot(Table &t, const uint8_t *code, uint32_t slot)
+        {
+            t.fns[slot] = nullptr;
+            for (const BlockDesc *block : t.byPc[slot])
+            {
+                if (std::memcmp(code + block->pc, block->words, block->pairs * 8u) == 0)
+                {
+                    t.fns[slot] = block->fn;
+                    return;
+                }
+            }
+        }
+
+        // Each new microprogram upload bumps the code generation. Matching every registered block
+        // again on each upload cost about a tenth of the VIF1 thread; now only the slots whose
+        // blocks cover bytes that differ from the last build are matched again.
+        void rebuild(Unit unit, Table &t, const uint8_t *code, uint64_t generation)
+        {
+            if (!t.valid || t.code != code)
+            {
+                indexBlocks(unit, t);
+                for (uint32_t slot = 0; slot < kDataSize / 8u; ++slot)
+                    matchSlot(t, code, slot);
+                std::memcpy(t.built, code, t.codeSize);
+            }
+            else
+            {
+                for (uint32_t offset = 0; offset < t.codeSize; offset += kChunk)
+                {
+                    if (std::memcmp(code + offset, t.built + offset, kChunk) == 0)
+                        continue;
+                    std::memcpy(t.built + offset, code + offset, kChunk);
+                    for (uint16_t slot : t.chunkSlots[offset / kChunk])
+                    {
+                        if (!t.isDirty[slot])
+                        {
+                            t.isDirty[slot] = 1;
+                            t.dirty.push_back(slot);
+                        }
+                    }
+                }
+                for (uint16_t slot : t.dirty)
+                {
+                    t.isDirty[slot] = 0;
+                    matchSlot(t, code, slot);
+                }
+                t.dirty.clear();
             }
             t.code = code;
             t.generation = generation;
