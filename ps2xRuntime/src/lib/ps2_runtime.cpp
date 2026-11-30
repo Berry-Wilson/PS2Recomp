@@ -966,6 +966,44 @@ static bool WriteFrameBmp(const char *path, const uint8_t *rgba, uint32_t width,
     return std::fclose(f) == 0 && ok;
 }
 
+// Guest VSyncs per second (60 = full speed NTSC) for the overlay, averaged over half-second windows.
+// Each window starts and ends at the host time a vsync fired, not when the overlay happens to be
+// drawn: counting the vsyncs between two draws gives 29, 30 or 31 per half second at a steady
+// 60 Hz, which showed as false dips to 58. When the game stops producing vsyncs, the window ends
+// now instead, so a stall still shows.
+static double MeasureVsyncRate(const GSRegisters &gs, const EeScheduler &scheduler)
+{
+    static int64_t s_startNs = 0;
+    static uint64_t s_startTick = 0;
+    static double s_rate = 0.0;
+    uint64_t tick;
+    int64_t tickNs;
+    do
+    {
+        tick = gs.vsyncTick.load(std::memory_order_acquire);
+        tickNs = scheduler.currentVSyncHostNs();
+    } while (gs.vsyncTick.load(std::memory_order_acquire) != tick);
+    const int64_t nowNs = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                              std::chrono::steady_clock::now().time_since_epoch())
+                              .count();
+    if (s_startNs == 0)
+    {
+        s_startNs = tickNs != 0 ? tickNs : nowNs;
+        s_startTick = tick;
+        return s_rate;
+    }
+    // A vsync is overdue after two periods; then the window ends now.
+    constexpr int64_t kOverdueNs = 2 * 1000000000LL / 60;
+    const int64_t endNs = nowNs - tickNs > kOverdueNs ? nowNs : tickNs;
+    if (endNs - s_startNs >= 500000000LL)
+    {
+        s_rate = static_cast<double>(tick - s_startTick) * 1e9 / static_cast<double>(endNs - s_startNs);
+        s_startNs = endNs;
+        s_startTick = tick;
+    }
+    return s_rate;
+}
+
 // F12 saves screenshots/screenshotNNN.png in the working directory, numbered after the highest
 // screenshot already there, so shots from earlier runs are never overwritten.
 static std::filesystem::path NextScreenshotPath()
@@ -3529,18 +3567,8 @@ void PS2Runtime::run()
         UploadFrame(display, this, presentWidth, presentHeight);
 
         {
-            // Guest VSyncs per second (60 = full speed NTSC), averaged over half-second windows.
-            static double s_rateStart = hostinput::GetTime();
-            static uint64_t s_rateStartTick = m_memory.gs().vsyncTick.load(std::memory_order_acquire);
-            static double s_vsyncsPerSecond = 0.0;
             const double now = hostinput::GetTime();
-            const uint64_t tickNow = m_memory.gs().vsyncTick.load(std::memory_order_acquire);
-            if (now - s_rateStart >= 0.5)
-            {
-                s_vsyncsPerSecond = static_cast<double>(tickNow - s_rateStartTick) / (now - s_rateStart);
-                s_rateStart = now;
-                s_rateStartTick = tickNow;
-            }
+            const double s_vsyncsPerSecond = MeasureVsyncRate(m_memory.gs(), eeScheduler());
             char text[32];
             std::snprintf(text, sizeof(text), "VSync/s: %.1f", s_vsyncsPerSecond);
             const uint32_t rateColor = s_vsyncsPerSecond >= 59.0 ? IM_COL32(0, 228, 48, 255) : IM_COL32(253, 249, 0, 255);
@@ -3599,18 +3627,7 @@ void PS2Runtime::run()
             dstHeight};
         DrawTexturePro(frameTex, srcRect, dstRect, Vector2{0.0f, 0.0f}, 0.0f, WHITE);
         {
-            // Guest VSyncs per second (60 = full speed NTSC), averaged over half-second windows.
-            static double s_rateStart = GetTime();
-            static uint64_t s_rateStartTick = m_memory.gs().vsyncTick.load(std::memory_order_acquire);
-            static double s_vsyncsPerSecond = 0.0;
-            const double now = GetTime();
-            const uint64_t tickNow = m_memory.gs().vsyncTick.load(std::memory_order_acquire);
-            if (now - s_rateStart >= 0.5)
-            {
-                s_vsyncsPerSecond = static_cast<double>(tickNow - s_rateStartTick) / (now - s_rateStart);
-                s_rateStart = now;
-                s_rateStartTick = tickNow;
-            }
+            const double s_vsyncsPerSecond = MeasureVsyncRate(m_memory.gs(), eeScheduler());
             const char *text = TextFormat("VSync/s: %.1f", s_vsyncsPerSecond);
             DrawText(text, 9, 9, 20, BLACK);
             DrawText(text, 8, 8, 20, s_vsyncsPerSecond >= 59.0 ? GREEN : YELLOW);

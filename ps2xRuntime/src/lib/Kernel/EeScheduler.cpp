@@ -132,6 +132,7 @@ void EeScheduler::reset(uint8_t *rdram, const R5900Context &mainContext)
     m_gsVSyncCallbackGp = 0;
     m_gsVSyncCallbackSp = 0;
     m_runtime.memory().gs().vsyncTick.store(0u, std::memory_order_release);
+    m_vsyncHostNs.store(0, std::memory_order_release);
     m_runtime.memory().resetEeTimers();
     std::memcpy(m_vu0Shared.data(), reinterpret_cast<const uint8_t *>(&mainContext) + kVu0Begin, kVu0Bytes);
     m_vu0Owner = {};
@@ -1957,6 +1958,9 @@ void EeScheduler::processEvent(const EeEvent &event)
         break;
     case EeEventType::VBlankStart:
         ++m_vsyncTick;
+        m_vsyncHostNs.store(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(),
+            std::memory_order_release);
         m_runtime.memory().gs().vsyncTick.store(m_vsyncTick, std::memory_order_release);
         if ((m_vsyncTick & 1u) != 0u)
         {
