@@ -2904,10 +2904,40 @@ void PS2Runtime::run()
             if (IsKeyPressed(KEY_F3))
                 s_showFps = !s_showFps;
             const double now = GetTime();
+            // PS2X_FPS_LOG=1: log the game speed of every half second to stderr (for speed checks):
+            // guest VSyncs per second, display-buffer flips per second (the game's own frame rate,
+            // as seen by this loop) and the longest gap between two passes of this loop.
+            static const bool s_logFps = []
+            {
+                const char *env = std::getenv("PS2X_FPS_LOG");
+                return env && env[0] == '1';
+            }();
+            static uint64_t s_lastDispfb = 0;
+            static uint32_t s_flips = 0;
+            static double s_lastLoop = now;
+            static double s_maxGap = 0.0;
+            if (s_logFps)
+            {
+                const uint64_t dispfb = m_memory.gs().dispfb1;
+                if (dispfb != s_lastDispfb)
+                {
+                    s_lastDispfb = dispfb;
+                    ++s_flips;
+                }
+                s_maxGap = std::max(s_maxGap, now - s_lastLoop);
+                s_lastLoop = now;
+            }
             if (now - s_windowStart >= 0.5)
             {
                 const uint64_t tick = m_eeScheduler->currentVSyncTick();
                 s_gameRate = static_cast<float>((tick - s_tickStart) / (now - s_windowStart));
+                if (s_logFps)
+                {
+                    std::fprintf(stderr, "[fps] t=%.1f vsync=%.1f flips=%.1f maxgap=%.0fms tick=%llu\n", now, s_gameRate,
+                                 s_flips / (now - s_windowStart), s_maxGap * 1000.0, static_cast<unsigned long long>(tick));
+                    s_flips = 0;
+                    s_maxGap = 0.0;
+                }
                 s_windowStart = now;
                 s_tickStart = tick;
             }
