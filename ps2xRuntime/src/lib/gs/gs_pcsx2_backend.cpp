@@ -28,6 +28,7 @@ namespace
     std::atomic<Ps2xGsSetOverlayFn> g_setOverlay{nullptr};
     std::atomic<Ps2xGsSnapshotFn> g_snapshot{nullptr};
     std::atomic<Ps2xGsSetOsdFn> g_setOsd{nullptr};
+    std::atomic<Ps2xGsSetMoviePlayingFn> g_setMoviePlaying{nullptr};
     std::atomic<bool> g_osdShown{false};
     std::atomic<bool> g_active{false};
     std::atomic<Ps2xGsCloseFn> g_close{nullptr};
@@ -120,6 +121,7 @@ namespace
             g_setOverlay.store(nullptr, std::memory_order_release);
             g_snapshot.store(nullptr, std::memory_order_release);
             g_setOsd.store(nullptr, std::memory_order_release);
+            g_setMoviePlaying.store(nullptr, std::memory_order_release);
             closeAtExit();
         }
 
@@ -325,6 +327,7 @@ namespace
             }
             g_setOverlay.store(reinterpret_cast<Ps2xGsSetOverlayFn>(get("ps2xgs_set_overlay")), std::memory_order_release);
             g_setOsd.store(reinterpret_cast<Ps2xGsSetOsdFn>(get("ps2xgs_set_osd")), std::memory_order_release);
+            g_setMoviePlaying.store(reinterpret_cast<Ps2xGsSetMoviePlayingFn>(get("ps2xgs_set_movie_playing")), std::memory_order_release);
             std::cerr << "[pcsx2-gs] loaded " << dll.string() << std::endl;
             return true;
 #else
@@ -479,6 +482,14 @@ void ps2xPcsx2ToggleOsd()
         g_osdShown.store(show, std::memory_order_release);
         fn(show ? 1 : 0);
     }
+}
+
+void ps2xPcsx2SetMoviePlaying(bool playing)
+{
+    if (!g_active.load(std::memory_order_acquire))
+        return;
+    if (Ps2xGsSetMoviePlayingFn fn = g_setMoviePlaying.load(std::memory_order_acquire))
+        fn(playing ? 1 : 0);
 }
 
 bool ps2xPcsx2QueueSnapshot(const char *path)

@@ -29,6 +29,11 @@ float ps2xOutputAspect();
 // nothing unless PCSX2's GS is running.
 void ps2xPcsx2ToggleOsd();
 
+// Tells PCSX2's GS a full-screen movie is playing (or is over): with PS2X_ASPECT=16:9 it shows the
+// picture at 4:3 meanwhile, as PCSX2's FMV aspect switch would (it goes by the IPU, which the runtime
+// doesn't use). Does nothing unless PCSX2's GS is running.
+void ps2xPcsx2SetMoviePlaying(bool playing);
+
 // Saves the next presented frame as a PNG at `path`, at the internal resolution. Returns false
 // unless PCSX2's GS is running.
 bool ps2xPcsx2QueueSnapshot(const char *path);
