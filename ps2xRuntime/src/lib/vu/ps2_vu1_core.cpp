@@ -152,6 +152,9 @@ namespace
     thread_local bool g_vu1InVerifyShadow = false; // shadow interpreter run: no compiled code, no XGKICK output
     // Verify mode: hashes of the XGKICK packets the compiled run and the interpreter shadow send.
     thread_local std::vector<uint64_t> t_verifyPacketsCompiled, t_verifyPacketsShadow;
+    // Verify mode: the shadow interpreter's last FMAC flag writes (pc, MAC), printed on a flag mismatch.
+    thread_local uint32_t t_shadowFlagLog[8][2];
+    thread_local uint32_t t_shadowFlagCount = 0;
     // PS2X_VU1_STEP_CYCLES=1: advanceTo/flushPipelines step one cycle at a time (as before the
     // event skipping), for comparisons.
     const bool g_vu1StepCycles = []
@@ -720,6 +723,16 @@ void VU1Interpreter::updateFmacFlags(const uint8_t laneFlags[4], uint8_t dest,
 {
     if (dest == 0u)
         return;
+    if (g_vu1InVerifyShadow)
+    {
+        uint32_t lane0 = 0u;
+        for (uint32_t component = 0; component < 4u; ++component)
+            if ((dest & laneForComponent(component)) != 0u && (laneFlags[component] & 1u) != 0u)
+                lane0 |= laneForComponent(component);
+        t_shadowFlagLog[t_shadowFlagCount & 7u][0] = m_state.pc;
+        t_shadowFlagLog[t_shadowFlagCount & 7u][1] = lane0;
+        ++t_shadowFlagCount;
+    }
 
     uint32_t mac = 0u;
     uint32_t status = 0u;
@@ -1006,21 +1019,36 @@ void VU1Interpreter::commitReadyPipelinesNow()
 {
     uint64_t next = ~0ull;
 
+    // Due flag entries, sorted once by (readyCycle, slot): the same order as picking the
+    // earliest (lowest slot on ties) again before every commit, without rescanning the queue.
+    int dueFlags[kMaxFlagEntries];
+    uint32_t dueCount = 0u;
+    for (uint32_t mask = m_flagValidMask; mask != 0u; mask &= mask - 1u)
+    {
+        const int slot = std::countr_zero(mask);
+        const uint64_t ready = m_flagPipeline[static_cast<size_t>(slot)].readyCycle;
+        if (ready > m_cycle)
+            continue;
+        uint32_t at = dueCount++;
+        while (at > 0u && m_flagPipeline[static_cast<size_t>(dueFlags[at - 1u])].readyCycle > ready)
+        {
+            dueFlags[at] = dueFlags[at - 1u];
+            --at;
+        }
+        dueFlags[at] = slot;
+    }
+    uint32_t nextDue = 0u;
+
     for (;;)
     {
         uint64_t best = ~0ull;
         int kind = -1;
         int index = -1;
-        for (uint32_t mask = m_flagValidMask; mask != 0u; mask &= mask - 1u)
+        if (nextDue < dueCount)
         {
-            const int slot = std::countr_zero(mask);
-            const uint64_t ready = m_flagPipeline[static_cast<size_t>(slot)].readyCycle;
-            if (ready <= m_cycle && ready < best)
-            {
-                best = ready;
-                kind = 0;
-                index = slot;
-            }
+            index = dueFlags[nextDue];
+            best = m_flagPipeline[static_cast<size_t>(index)].readyCycle;
+            kind = 0;
         }
         if (m_fdiv.valid && m_fdiv.readyCycle <= m_cycle && m_fdiv.readyCycle < best)
         {
@@ -1053,6 +1081,7 @@ void VU1Interpreter::commitReadyPipelinesNow()
             continue;
         }
         const int slot = index;
+        ++nextDue;
         FlagPipelineEntry &entry = m_flagPipeline[static_cast<size_t>(slot)];
 
         if (entry.writesMac)
@@ -2091,7 +2120,15 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
         refreshCompiledImage(vuCode, codeSize, memory);
         if (m_compiledImage != nullptr && m_cycle < budgetEnd && !m_stopRequested)
         {
-            if (g_vu1CompiledVerify)
+            // PS2X_VU1_VERIFY_EVERY=N checks only every Nth run, so verify mode keeps near full speed.
+            static const uint32_t s_verifyEvery = []
+            {
+                const char *env = std::getenv("PS2X_VU1_VERIFY_EVERY");
+                const long every = env ? std::strtol(env, nullptr, 10) : 1;
+                return static_cast<uint32_t>(every > 1 ? every : 1);
+            }();
+            static std::atomic<uint32_t> s_verifyCountdown{0};
+            if (g_vu1CompiledVerify && (s_verifyEvery == 1u || s_verifyCountdown.fetch_add(1u) % s_verifyEvery == 0u))
             {
                 verifyShadow = std::make_unique<VU1Interpreter>(*this);
                 t_verifyPacketsCompiled.clear();
@@ -2374,6 +2411,7 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
         std::vector<uint8_t> dataAfter(vuData, vuData + dataSize);
         std::memcpy(vuData, verifyDataBefore.data(), dataSize);
         g_vu1InVerifyShadow = true;
+        t_shadowFlagCount = 0u;
         verifyShadow->run(vuCode, codeSize, vuData, dataSize, gs, memory, maxCycles);
         g_vu1InVerifyShadow = false;
         const VU1State &a = m_state;
@@ -2391,7 +2429,21 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
         {
             const auto image = compiledImages().find(m_imageHash);
             const uint32_t statusMask = image != compiledImages().end() ? image->second.statusVerifyMask : 0xFFFu;
-            check(a.mac == b.mac && (a.status & statusMask) == (b.status & statusMask), "flags");
+            if (a.mac != b.mac || (a.status & statusMask) != (b.status & statusMask))
+            {
+                std::string log;
+                for (uint32_t i = t_shadowFlagCount > 8u ? t_shadowFlagCount - 8u : 0u; i < t_shadowFlagCount; ++i)
+                {
+                    char item[32];
+                    std::snprintf(item, sizeof(item), " %x:z%x", t_shadowFlagLog[i & 7u][0], t_shadowFlagLog[i & 7u][1]);
+                    log += item;
+                }
+                std::fprintf(stderr, "[vu1-verify] shadow flag writes (pc:zero lanes):%s\n", log.c_str());
+                char text[96];
+                std::snprintf(text, sizeof(text), "flags(mac %04x/%04x status %03x/%03x)", a.mac & 0xFFFFu, b.mac & 0xFFFFu,
+                              a.status & 0xFFFu, b.status & 0xFFFu);
+                check(false, text);
+            }
         }
         check(a.clip == b.clip, "clip");
         check(g_vu1VerifyIgnoresCycles || a.cycles == b.cycles, "cycles");
