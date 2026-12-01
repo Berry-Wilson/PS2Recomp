@@ -404,10 +404,12 @@ static const uint32_t vu1MacSignBits[16] = {0x00u, 0x80u, 0x40u, 0xC0u, 0x20u, 0
         constexpr uint8_t kNoKiller = 0xFFu;
         std::set<std::pair<uint64_t, uint8_t>> visited;
         std::vector<std::pair<FlowState, uint8_t>> work;
+        bool reached = false;
         for (uint64_t key : an.states)
         {
             if (static_cast<uint32_t>(key >> 40) != writerPc)
                 continue;
+            reached = true;
             const FlowState start{writerPc, static_cast<uint8_t>((key >> 32) & 0xFFu), static_cast<uint32_t>(key & 0xFFFFFFFFu)};
             std::vector<FlowState> next;
             bool pathEnd = false;
@@ -417,6 +419,10 @@ static const uint32_t vu1MacSignBits[16] = {0x00u, 0x80u, 0x40u, 0xC0u, 0x20u, 0
             for (const auto &n : next)
                 work.push_back({n, kNoKiller});
         }
+        // Compiled code can be entered at any block start (dispatch), including code the flow
+        // walk from the dumped entries never reached: no path is known there, so keep the flags.
+        if (!reached)
+            return why("unreached", writerPc);
         while (!work.empty())
         {
             auto [state, killerDistance] = work.back();
