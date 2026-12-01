@@ -10,7 +10,8 @@ namespace ps2x::iop::detail
 {
     // SPU2 sound processor: two cores of 24 voices sharing 2 MB of sound RAM, mixed to 48 kHz
     // stereo. Register map and behaviour follow PCSX2's SPU2 and the PSX SPU (ADPCM, ADSR) that the
-    // SPU2 cores extend. Reverb is not implemented yet: the wet (effects) send is dropped.
+    // SPU2 cores extend. Reverb follows the PSX reverb algorithm, run at half rate (24 kHz) on
+    // the core's effects area in sound RAM (PS2X_SPU2_REVERB=0 turns it off).
     class IopSpu2
     {
     public:
@@ -96,6 +97,15 @@ namespace ps2x::iop::detail
             int32_t out[2] = {0, 0};      // last mixed core output (core 0 feeds core 1's external input)
             // ADMA PCM input, interleaved stereo frames.
             std::deque<std::array<int16_t, 2>> memIn;
+
+            // Reverb: the work area's current position (halfwords from ESA), the wet input
+            // history for the 48 -> 24 kHz decimation, and the half-rate output (zero-stuffed)
+            // for the 24 -> 48 kHz interpolation. One channel is processed per sample.
+            uint32_t reverbPos = 0;
+            uint32_t reverbPhase = 0;
+            std::array<std::array<int32_t, 64>, 2> reverbIn{};
+            std::array<std::array<int32_t, 64>, 2> reverbOut{};
+            uint32_t reverbHistPos = 0;
         };
 
         [[nodiscard]] uint16_t &reg(uint32_t offset) { return m_regs[(offset & 0x7FFu) >> 1]; }
@@ -112,6 +122,10 @@ namespace ps2x::iop::detail
         void stepAdsr(Voice &voice, int core, int voiceIndex);
         [[nodiscard]] static int32_t applyVolume(uint16_t regValue, int32_t &current, Envelope &envelope, uint16_t &lastReg);
         void mixSample(int32_t &outL, int32_t &outR);
+        // Feeds one 48 kHz wet sample pair into core c's reverb and returns its output.
+        void reverb(int c, int32_t wetL, int32_t wetR, int32_t &outL, int32_t &outR);
+        [[nodiscard]] uint32_t reverbSize(int c) const;
+        [[nodiscard]] uint32_t reverbAddress(int c, uint32_t offset, uint32_t back) const;
 
         std::vector<uint16_t> m_ram;
         std::array<uint16_t, 0x400> m_regs{};
@@ -120,6 +134,7 @@ namespace ps2x::iop::detail
         // Debug counters (DHP1_SPU2_LOG / PS2X_SPU2_LOG).
         uint64_t m_statKeyOn = 0, m_statDma = 0, m_statAdmaFrames = 0, m_statIrq = 0, m_statSamples = 0;
         int32_t m_statPeak = 0;
+        int32_t m_statReverbPeak[2] = {0, 0};
         bool m_cycleValid = false;
         bool m_irq = false;
     };

@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -128,6 +129,62 @@ namespace ps2x::iop::detail
                            kVmixr = 0x190u, kVmixer = 0x194u, kMmix = 0x198u, kAttr = 0x19Au,
                            kIrqa = 0x19Cu, kKon = 0x1A0u, kKoff = 0x1A4u, kTsa = 0x1A8u,
                            kData = 0x1ACu, kAdmas = 0x1B0u, kEndx = 0x340u, kStatx = 0x344u;
+
+        // Reverb registers (core-local): ESA, the work-area address offsets and EEA.
+        constexpr uint32_t kEsa = 0x2E0u, kFbSrcA = 0x2E4u, kFbSrcB = 0x2E8u, kIirDestA0 = 0x2ECu,
+                           kIirDestA1 = 0x2F0u, kAccSrcA0 = 0x2F4u, kAccSrcA1 = 0x2F8u, kAccSrcB0 = 0x2FCu,
+                           kAccSrcB1 = 0x300u, kIirSrcA0 = 0x304u, kIirSrcA1 = 0x308u, kIirDestB0 = 0x30Cu,
+                           kIirDestB1 = 0x310u, kAccSrcC0 = 0x314u, kAccSrcC1 = 0x318u, kAccSrcD0 = 0x31Cu,
+                           kAccSrcD1 = 0x320u, kIirSrcB1 = 0x324u, kIirSrcB0 = 0x328u, kMixDestA0 = 0x32Cu,
+                           kMixDestA1 = 0x330u, kMixDestB0 = 0x334u, kMixDestB1 = 0x338u, kEea = 0x33Cu;
+        // Reverb coefficients: offsets in the core's shared block (after MVOL, EVOL, AVOL, BVOL, MVOLX).
+        constexpr uint32_t kEvol = 0x4u, kIirAlpha = 0x14u, kAccCoefA = 0x16u, kAccCoefB = 0x18u,
+                           kAccCoefC = 0x1Au, kAccCoefD = 0x1Cu, kIirCoef = 0x1Eu, kFbAlpha = 0x20u,
+                           kFbX = 0x22u, kInCoefL = 0x24u, kInCoefR = 0x26u;
+
+        // Half-band low-pass (cutoff at a quarter of 48 kHz) for the reverb's 2:1 decimation and
+        // interpolation: windowed sinc, Blackman window, unity DC gain.
+        constexpr int kReverbTaps = 39;
+        struct HalfBand
+        {
+            float taps[kReverbTaps];
+            HalfBand()
+            {
+                constexpr double pi = 3.14159265358979323846;
+                const int middle = kReverbTaps / 2;
+                double sum = 0.0;
+                for (int i = 0; i < kReverbTaps; ++i)
+                {
+                    const int n = i - middle;
+                    const double sinc = n == 0 ? 0.5 : std::sin(pi * n * 0.5) / (pi * n);
+                    const double w = 0.42 - 0.5 * std::cos(2.0 * pi * i / (kReverbTaps - 1)) +
+                                     0.08 * std::cos(4.0 * pi * i / (kReverbTaps - 1));
+                    taps[i] = static_cast<float>(sinc * w);
+                    sum += sinc * w;
+                }
+                for (float &tap : taps)
+                    tap = static_cast<float>(tap / sum);
+            }
+            // Filters a 64-entry history ring whose newest sample is at 'newest'.
+            [[nodiscard]] float apply(const std::array<int32_t, 64> &ring, uint32_t newest) const
+            {
+                float acc = 0.0f;
+                for (int i = 0; i < kReverbTaps; ++i)
+                    acc += taps[i] * static_cast<float>(ring[(newest - static_cast<uint32_t>(i)) & 63u]);
+                return acc;
+            }
+        };
+        const HalfBand g_halfBand;
+
+        bool reverbEnabled()
+        {
+            static const bool enabled = []
+            {
+                const char *env = std::getenv("PS2X_SPU2_REVERB");
+                return env == nullptr || env[0] != '0';
+            }();
+            return enabled;
+        }
 
         constexpr int32_t kFilterPos[5] = {0, 60, 115, 98, 122};
         constexpr int32_t kFilterNeg[5] = {0, 0, -52, -55, -60};
@@ -387,6 +444,11 @@ namespace ps2x::iop::detail
             return;
         case kStatx:
             return;
+        case kEsa:
+        case kEsa + 2u:
+            reg(offset) = value;
+            core.reverbPos = 0;
+            return;
         default:
             reg(offset) = value;
             if (local < 0x180u)
@@ -589,7 +651,9 @@ namespace ps2x::iop::detail
                 core.noiseLevel = ((l << 1) | parity) & 0xFFFF;
             }
 
-            int32_t dryL = 0, dryR = 0;
+            const uint32_t vmixel = voiceMask(c, kVmixel);
+            const uint32_t vmixer = voiceMask(c, kVmixer);
+            int32_t dryL = 0, dryR = 0, wetL = 0, wetR = 0;
             int32_t previousOut = 0;
             for (int v = 0; v < 24; ++v)
             {
@@ -637,10 +701,16 @@ namespace ps2x::iop::detail
 
                 const int32_t volL = applyVolume(regValue(regs + 0u), voice.volX[0], voice.sweep[0], voice.sweepReg[0]);
                 const int32_t volR = applyVolume(regValue(regs + 2u), voice.volX[1], voice.sweep[1], voice.sweepReg[1]);
+                const int32_t sendL = (out * volL) >> 15;
+                const int32_t sendR = (out * volR) >> 15;
                 if ((vmixl & bit) != 0u)
-                    dryL += (out * volL) >> 15;
+                    dryL += sendL;
                 if ((vmixr & bit) != 0u)
-                    dryR += (out * volR) >> 15;
+                    dryR += sendR;
+                if ((vmixel & bit) != 0u)
+                    wetL += sendL;
+                if ((vmixer & bit) != 0u)
+                    wetR += sendR;
             }
 
             // ADMA PCM input ("memory in"): one frame per sample while auto-DMA is enabled.
@@ -668,10 +738,25 @@ namespace ps2x::iop::detail
                 extR = (m_cores[0].out[1] * static_cast<int16_t>(regValue(shared + 0xAu))) >> 15;
             }
 
-            // MMIX: bit 11/10 voice dry L/R, 7/6 memory-in dry L/R, 3/2 external dry L/R.
+            // MMIX: bit 11/10 voice dry L/R, 9/8 voice wet L/R, 7/6 memory-in dry L/R, 5/4
+            // memory-in wet L/R, 3/2 external dry L/R, 1/0 external wet L/R.
             const uint16_t mmix = regValue(base + kMmix);
             int32_t outL = ((mmix & 0x800u) ? dryL : 0) + ((mmix & 0x80u) ? inL : 0) + ((mmix & 0x8u) ? extL : 0);
             int32_t outR = ((mmix & 0x400u) ? dryR : 0) + ((mmix & 0x40u) ? inR : 0) + ((mmix & 0x4u) ? extR : 0);
+
+            // Effects (ATTR bit 7): the wet sum goes through the reverb, scaled by EVOL.
+            // An empty or inverted work area (EEA below ESA) means the core has no reverb set up.
+            if ((attr & 0x80u) != 0u && reverbEnabled() && reverbSize(c) > 1u)
+            {
+                const int32_t sendL = clamp16(((mmix & 0x200u) ? wetL : 0) + ((mmix & 0x20u) ? inL : 0) + ((mmix & 0x2u) ? extL : 0));
+                const int32_t sendR = clamp16(((mmix & 0x100u) ? wetR : 0) + ((mmix & 0x10u) ? inR : 0) + ((mmix & 0x1u) ? extR : 0));
+                int32_t revL = 0, revR = 0;
+                reverb(c, sendL, sendR, revL, revR);
+                m_statReverbPeak[c] = std::max({m_statReverbPeak[c], std::abs(revL), std::abs(revR)});
+                const uint32_t sharedFx = kSharedVolBase + static_cast<uint32_t>(c) * kSharedVolStride;
+                outL += (revL * static_cast<int16_t>(regValue(sharedFx + kEvol))) >> 15;
+                outR += (revR * static_cast<int16_t>(regValue(sharedFx + kEvol + 2u))) >> 15;
+            }
             outL = clamp16(outL);
             outR = clamp16(outR);
 
@@ -683,6 +768,90 @@ namespace ps2x::iop::detail
         }
         finalL = m_cores[1].out[0];
         finalR = m_cores[1].out[1];
+    }
+
+    uint32_t IopSpu2::reverbSize(int c) const
+    {
+        const uint32_t base = static_cast<uint32_t>(c) * kCoreStride;
+        const uint32_t start = addressPair(base + kEsa);
+        const uint32_t end = ((static_cast<uint32_t>(regValue(base + kEea) & 0xFu) << 16) | 0xFFFFu) & kAddressMask;
+        return end > start ? end - start + 1u : 1u;
+    }
+
+    // Sound RAM address of a work-area offset (halfwords from the current position, minus 'back'
+    // samples), wrapped inside ESA..EEA.
+    uint32_t IopSpu2::reverbAddress(int c, uint32_t offset, uint32_t back) const
+    {
+        const uint32_t start = addressPair(static_cast<uint32_t>(c) * kCoreStride + kEsa);
+        const uint64_t size = reverbSize(c);
+        const uint64_t index = (static_cast<uint64_t>(m_cores[c].reverbPos) + offset + size - (back % size)) % size;
+        return (start + static_cast<uint32_t>(index)) & kAddressMask;
+    }
+
+    // PSX-style reverb on the core's work area (ESA..EEA). It runs at 24 kHz, one channel per
+    // 48 kHz sample (left on even, right on odd), like the hardware: the input is decimated by a
+    // half-band filter and the output interpolated back to 48 kHz.
+    void IopSpu2::reverb(int c, int32_t wetL, int32_t wetR, int32_t &outL, int32_t &outR)
+    {
+        Core &core = m_cores[c];
+        const uint32_t base = static_cast<uint32_t>(c) * kCoreStride;
+        const uint32_t shared = kSharedVolBase + static_cast<uint32_t>(c) * kSharedVolStride;
+        const uint32_t pos = core.reverbHistPos;
+        core.reverbIn[0][pos] = wetL;
+        core.reverbIn[1][pos] = wetR;
+
+        const int ch = static_cast<int>(core.reverbPhase & 1u);
+        const bool right = ch == 1;
+        auto addr = [&](uint32_t offset) { return addressPair(base + offset); };
+        auto coef = [&](uint32_t offset) { return static_cast<int32_t>(static_cast<int16_t>(regValue(shared + offset))); };
+        auto load = [&](uint32_t offset, uint32_t back = 0u)
+        { return static_cast<int32_t>(static_cast<int16_t>(m_ram[reverbAddress(c, offset, back)])); };
+        auto store = [&](uint32_t offset, int32_t value) { m_ram[reverbAddress(c, offset, 0u)] = static_cast<uint16_t>(clamp16(value)); };
+        auto mul = [](int32_t a, int32_t b) { return (a * b) >> 15; };
+
+        const int32_t decimated = clamp16(static_cast<int32_t>(std::lround(g_halfBand.apply(core.reverbIn[ch], pos))));
+        const int32_t input = mul(decimated, coef(right ? kInCoefR : kInCoefL));
+        const int32_t iirAlpha = coef(kIirAlpha);
+        const int32_t iirCoef = coef(kIirCoef);
+
+        // Same-side and cross-side reflections: first-order IIR written into the work area.
+        const uint32_t sameDest = addr(right ? kIirDestA1 : kIirDestA0);
+        const uint32_t diffDest = addr(right ? kIirDestB1 : kIirDestB0);
+        const int32_t sameIn = input + mul(load(addr(right ? kIirSrcA1 : kIirSrcA0)), iirCoef);
+        const int32_t samePrev = load(sameDest, 1u);
+        store(sameDest, mul(sameIn - samePrev, iirAlpha) + samePrev);
+        const int32_t diffIn = input + mul(load(addr(right ? kIirSrcB1 : kIirSrcB0)), iirCoef);
+        const int32_t diffPrev = load(diffDest, 1u);
+        store(diffDest, mul(diffIn - diffPrev, iirAlpha) + diffPrev);
+
+        // Four comb taps, then two all-pass stages.
+        int32_t acc = mul(load(addr(right ? kAccSrcA1 : kAccSrcA0)), coef(kAccCoefA)) +
+                      mul(load(addr(right ? kAccSrcB1 : kAccSrcB0)), coef(kAccCoefB)) +
+                      mul(load(addr(right ? kAccSrcC1 : kAccSrcC0)), coef(kAccCoefC)) +
+                      mul(load(addr(right ? kAccSrcD1 : kAccSrcD0)), coef(kAccCoefD));
+        const int32_t fbAlpha = coef(kFbAlpha);
+        const int32_t fbX = coef(kFbX);
+        const uint32_t apf1 = addr(right ? kMixDestA1 : kMixDestA0);
+        const uint32_t apf2 = addr(right ? kMixDestB1 : kMixDestB0);
+        const int32_t apf1Old = load(apf1, addr(kFbSrcA));
+        acc = clamp16(acc - mul(apf1Old, fbAlpha));
+        store(apf1, acc);
+        acc = clamp16(mul(acc, fbAlpha) + apf1Old);
+        const int32_t apf2Old = load(apf2, addr(kFbSrcB));
+        acc = clamp16(acc - mul(apf2Old, fbX));
+        store(apf2, acc);
+        acc = clamp16(mul(acc, fbX) + apf2Old);
+
+        core.reverbOut[ch][pos] = acc;
+        core.reverbOut[ch ^ 1][pos] = 0;
+        // Zero-stuffed 24 kHz output: twice the filtered value restores the level.
+        outL = clamp16(static_cast<int32_t>(std::lround(2.0f * g_halfBand.apply(core.reverbOut[0], pos))));
+        outR = clamp16(static_cast<int32_t>(std::lround(2.0f * g_halfBand.apply(core.reverbOut[1], pos))));
+
+        core.reverbHistPos = (pos + 1u) & 63u;
+        if (right)
+            core.reverbPos = (core.reverbPos + 1u) % reverbSize(c);
+        ++core.reverbPhase;
     }
 
     void IopSpu2::advanceTo(uint64_t iopCycle)
@@ -727,6 +896,16 @@ namespace ps2x::iop::detail
                              regValue(kSharedVolBase), regValue(kSharedVolBase + 2u),
                              regValue(kSharedVolBase + kSharedVolStride), regValue(kSharedVolBase + kSharedVolStride + 2u));
                 m_statPeak = 0;
+                for (int c = 0; c < 2; ++c)
+                {
+                    const uint32_t base = static_cast<uint32_t>(c) * kCoreStride;
+                    const uint32_t shared = kSharedVolBase + static_cast<uint32_t>(c) * kSharedVolStride;
+                    std::fprintf(stderr, "[spu2] core%d fx: esa=%05x eea=%x evol=%04x,%04x in=%04x,%04x wet=%06x/%06x reverbPeak=%d\n", c,
+                                 addressPair(base + kEsa), regValue(base + kEea), regValue(shared + kEvol), regValue(shared + kEvol + 2u),
+                                 regValue(shared + kInCoefL), regValue(shared + kInCoefR), voiceMask(c, kVmixel), voiceMask(c, kVmixer),
+                                 m_statReverbPeak[c]);
+                    m_statReverbPeak[c] = 0;
+                }
             }
         }
         m_cycle += samples * IopCyclesPerSample;
