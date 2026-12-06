@@ -1,6 +1,7 @@
 #include "runtime/gs/gs_pcsx2_backend.h"
 #include "gs_frame_interpolation.h"
 #include "runtime/display_clock.h"
+#include "runtime/fast_frames.h"
 #include "runtime/host_display.h"
 
 #include "../../../pcsx2-gs/ps2x_gs_api.h"
@@ -419,7 +420,9 @@ void GSPcsx2Backend::Impl::presentInterpolated(const uint64_t regValues[8])
         p.push(job(frames[i], false, now));
     const std::shared_ptr<const ps2x_interp::Frame> newest = frames.back();
     const bool movie = ps2xPcsx2MoviePlaying();
-    if (p.previous && !movie)
+    // With fast frames the vsyncs come far closer than a half vsync apart, so frames are shown as
+    // they are, or the half-vsync-late pictures would queue up.
+    if (p.previous && !movie && !ps2x::fast_frames::on())
     {
         auto middle = std::make_shared<ps2x_interp::Frame>();
         ps2x_interp::Stats stats;

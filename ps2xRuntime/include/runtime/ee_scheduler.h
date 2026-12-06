@@ -339,6 +339,9 @@ public:
     // steady_clock time, in nanoseconds, at which the latest VSync fired (0 before the first).
     [[nodiscard]] int64_t currentVSyncHostNs() const noexcept { return m_vsyncHostNs.load(std::memory_order_acquire); }
     uint32_t setGsVSyncCallback(uint32_t callback, uint32_t gp, uint32_t sp);
+    // Fast frames (runtime/fast_frames.h): vblanks as soon as the host is ready, for loading screens.
+    void setFastFrames(bool on) noexcept;
+    [[nodiscard]] bool fastFrames() const noexcept;
 
     [[noreturn]] void waitVSync(uint64_t afterTick, int fixedResult = -1, std::function<void(R5900Context &)> completion = {});
     void completeVSync(uint64_t tick);

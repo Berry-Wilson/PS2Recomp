@@ -1,5 +1,6 @@
 #include "runtime/ps2_audio.h"
 #include "runtime/ps2_memory.h"
+#include "runtime/fast_frames.h"
 #include "ps2_host_backend.h"
 #include <algorithm>
 #include <atomic>
@@ -96,6 +97,7 @@ struct PS2AudioBackend::Impl
     bool playing = false;
     std::atomic<uint64_t> underruns{0};
     std::atomic<uint64_t> droppedFrames{0};
+    std::atomic<uint64_t> skippedFrames{0}; // surplus from fast frames (runtime/fast_frames.h)
     uint64_t pushedFrames = 0;
     std::FILE *dump = nullptr;
 #if !defined(PLATFORM_VITA)
@@ -182,10 +184,11 @@ void PS2AudioBackend::setAudioReady(bool ready)
 #endif
     if (!ready && impl.pushedFrames != 0u)
     {
-        std::fprintf(stderr, "[audio] %.1f s of sound chip output, %llu underruns, %llu frames dropped\n",
+        std::fprintf(stderr, "[audio] %.1f s of sound chip output, %llu underruns, %llu frames dropped, %llu skipped in fast frames\n",
                      static_cast<double>(impl.pushedFrames) / 48000.0,
                      static_cast<unsigned long long>(impl.underruns.load()),
-                     static_cast<unsigned long long>(impl.droppedFrames.load()));
+                     static_cast<unsigned long long>(impl.droppedFrames.load()),
+                     static_cast<unsigned long long>(impl.skippedFrames.load()));
     }
     if (!ready && impl.dump)
     {
@@ -213,10 +216,14 @@ void PS2AudioBackend::pushOutput(const int16_t *stereo, size_t frames)
         return;
     const uint64_t write = impl.writePos.load(std::memory_order_relaxed);
     const uint64_t used = write - impl.readPos.load(std::memory_order_acquire);
-    const size_t space = static_cast<size_t>(Impl::kRingFrames - std::min(used, Impl::kRingFrames));
+    // With fast frames the chip makes sound faster than real time; anything beyond the usual fill
+    // level is skipped, so the sound is not left behind the picture once frames are paced again.
+    const bool fast = ps2x::fast_frames::on();
+    const uint64_t limit = fast ? Impl::kTargetFrames : Impl::kRingFrames;
+    const size_t space = static_cast<size_t>(limit - std::min(used, limit));
     const size_t count = std::min(frames, space);
     if (count < frames)
-        impl.droppedFrames.fetch_add(frames - count, std::memory_order_relaxed);
+        (fast ? impl.skippedFrames : impl.droppedFrames).fetch_add(frames - count, std::memory_order_relaxed);
     for (size_t i = 0; i < count; ++i)
     {
         const size_t slot = static_cast<size_t>((write + i) % Impl::kRingFrames) * 2u;

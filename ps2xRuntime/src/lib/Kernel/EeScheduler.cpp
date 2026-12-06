@@ -1,5 +1,6 @@
 #include "runtime/ee_scheduler.h"
 #include "runtime/display_clock.h"
+#include "runtime/fast_frames.h"
 
 #include "ps2_log.h"
 #include "ps2_runtime_macros.h"
@@ -397,6 +398,16 @@ bool EeScheduler::checkpointDue(uint32_t cycles) noexcept
 
     renewTimeSlice();
     return false;
+}
+
+void EeScheduler::setFastFrames(bool on) noexcept
+{
+    ps2x::fast_frames::set(on);
+}
+
+bool EeScheduler::fastFrames() const noexcept
+{
+    return ps2x::fast_frames::on();
 }
 
 void EeScheduler::accountCycles(uint32_t cycles) noexcept
@@ -1931,12 +1942,19 @@ void EeScheduler::processDueDeadlines()
                 // from now instead of replaying the missed vblanks faster than 60 Hz.
                 auto nextVBlankHost = scheduled.hostDeadline + kVBlankPeriod;
                 const auto vblankNow = std::chrono::steady_clock::now();
-                if (nextVBlankHost < vblankNow)
+                if (ps2x::fast_frames::on())
                 {
                     nextVBlankHost = vblankNow;
                 }
-                // On a display at a multiple of 60 Hz, the vblank moves onto its refreshes.
-                nextVBlankHost = ps2x::display_clock::align(nextVBlankHost, vblankNow);
+                else
+                {
+                    if (nextVBlankHost < vblankNow)
+                    {
+                        nextVBlankHost = vblankNow;
+                    }
+                    // On a display at a multiple of 60 Hz, the vblank moves onto its refreshes.
+                    nextVBlankHost = ps2x::display_clock::align(nextVBlankHost, vblankNow);
+                }
                 scheduleEvent(scheduled.deadlineCycle + kVBlankDurationCycles,
                               scheduled.hostDeadline + kVBlankDuration,
                               EeEvent{EeEventType::VBlankEnd, 0, m_vsyncTick + 1u});
