@@ -17,6 +17,7 @@ extern "C"
 }
 #endif
 
+#include <array>
 #include <deque>
 #include <memory>
 
@@ -499,6 +500,9 @@ namespace ps2_stubs
             bool videoDrained = false;
             bool streamEnded = false;
             bool decoderFailed = false;
+            // Stream type of each audio substream in private stream 1, by its substream byte, from
+            // the SShd header at the start of that substream (see audioStreamType).
+            std::array<uint8_t, 256> audioSubstreamType{};
             uint64_t cdStreamGeneration = 0u;
             bool waitingForVideoSequenceHeader = true;
             std::vector<uint8_t> videoSequenceSyncBuffer;
@@ -587,9 +591,10 @@ namespace ps2_stubs
         // TODO this resolution should follow runtime resolution
         constexpr uint32_t kStubMovieWidth = 320u;
         constexpr uint32_t kStubMovieHeight = 240u;
+        // libmpeg's sceMpegStrType, the stream types sceMpegAddStrCallback takes.
         constexpr uint32_t kMpegStrM2V = 0u;
-        constexpr uint32_t kMpegStrPCM = 1u;
-        constexpr uint32_t kMpegStrADPCM = 2u;
+        constexpr uint32_t kMpegStrPCM = 2u;
+        constexpr uint32_t kMpegStrADPCM = 3u;
         constexpr uint8_t kMpegPackHeader = 0xBAu;
         constexpr uint8_t kMpegSystemHeader = 0xBBu;
         constexpr uint8_t kMpegProgramEnd = 0xB9u;
@@ -867,6 +872,26 @@ namespace ps2_stubs
         bool isAudioStreamId(uint8_t streamId)
         {
             return streamId == kMpegPrivateStream1 || (streamId >= 0xC0u && streamId <= 0xDFu);
+        }
+
+        // The sceMpegStrType an audio packet is delivered as. A PSS keeps its sound in private stream 1:
+        // each packet's data starts with 0xFF and a substream byte, and the first packet of a substream
+        // has an SShd header after 2 more bytes, whose format word (+8) says what the sound is: 0x10 is
+        // PS-ADPCM, anything else 16-bit PCM. Drakengard's movies have PCM (substream 0xA0, format 1)
+        // and its talking-portrait clips ADPCM (substream 0xA1, format 0x10), which only an
+        // sceMpegStrADPCM callback receives. A substream with no header seen yet counts as PCM.
+        uint32_t audioStreamType(MpegPlaybackState &playback, const uint8_t *data, size_t len)
+        {
+            if (len < 2u || data[0] != 0xFFu)
+                return kMpegStrPCM;
+            uint8_t &known = playback.audioSubstreamType[data[1]];
+            if (len >= 16u && std::memcmp(data + 4u, "SShd", 4u) == 0)
+            {
+                uint32_t format = 0u;
+                std::memcpy(&format, data + 12u, sizeof(format));
+                known = static_cast<uint8_t>(format == 0x10u ? kMpegStrADPCM : kMpegStrPCM);
+            }
+            return known != 0u ? known : kMpegStrPCM;
         }
 
         bool isLengthPrefixedHeader(uint8_t streamId)
@@ -1390,16 +1415,7 @@ namespace ps2_stubs
                     {
                         queueStreamCallbackEvent(
                             mpegAddr,
-                            kMpegStrPCM,
-                            playback.pssGuestAddrs[payloadStart],
-                            buffer.data() + payloadStart,
-                            static_cast<uint32_t>(packetEnd - payloadStart),
-                            callbackEvents,
-                            pes.pts90k,
-                            pes.dts90k);
-                        queueStreamCallbackEvent(
-                            mpegAddr,
-                            kMpegStrADPCM,
+                            audioStreamType(playback, buffer.data() + payloadStart, packetEnd - payloadStart),
                             playback.pssGuestAddrs[payloadStart],
                             buffer.data() + payloadStart,
                             static_cast<uint32_t>(packetEnd - payloadStart),
