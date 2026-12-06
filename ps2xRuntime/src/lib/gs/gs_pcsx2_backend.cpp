@@ -122,9 +122,12 @@ void ps2xPcsx2QueueSnapshot(const char *path)
         fn(path);
 }
 
-void ps2xPcsx2NoteMoviePicture()
+void ps2xPcsx2NoteMoviePicture(uint32_t width, uint32_t height)
 {
-    g_vsyncsSinceMoviePicture.store(0, std::memory_order_relaxed);
+    // Only a picture that fills the screen is a movie: smaller ones are textures in a scene the game
+    // draws as usual (Drakengard's 96x128 talking portraits).
+    if (width >= 320u && height >= 224u)
+        g_vsyncsSinceMoviePicture.store(0, std::memory_order_relaxed);
 }
 
 bool ps2xPcsx2MoviePlaying()

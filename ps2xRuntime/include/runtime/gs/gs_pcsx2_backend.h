@@ -68,8 +68,9 @@ void ps2xPcsx2QueueSnapshot(const char *path);
 // its SoftwareRendererFMV fix does; it switches back once no picture has been asked for in 15
 // vsyncs, a quarter of a second (PCSX2 likewise watches for the decoder going idle). Games need not call
 // sceMpegDelete when a movie ends or is skipped. PS2X_PCSX2_MOVIE_RENDERER=hardware keeps the GPU
-// renderer.
-void ps2xPcsx2NoteMoviePicture();
+// renderer. Only pictures of at least half the screen each way count: a small one, such as a talking
+// portrait the game draws into its scene, is left to the GPU renderer.
+void ps2xPcsx2NoteMoviePicture(uint32_t width, uint32_t height);
 
 // A movie is playing, by the same count of vsyncs. With a widescreen picture PCSX2 shows the movie in
 // 4:3 with bars at the sides for as long as this is true, so game code that reshapes its drawing for
