@@ -57,6 +57,7 @@ namespace
 		REC_SOFTWARE = 6, // an int: 1 to draw with the software renderer, 0 to go back
 		REC_MOVIE = 7, // an int: 1 while a movie plays, 0 when it is over
 		REC_OSD = 8, // an int: 1 to show PCSX2's statistics overlay, 0 to hide it
+		REC_SIDE_CROP = 9, // an int: pixels of the picture to hide at each side
 	};
 
 	struct Frame
@@ -308,6 +309,18 @@ namespace
 						ApplyOsd(options, show != 0);
 						GSUpdateConfig(options);
 						EmuConfig.GS = options;
+						break;
+					}
+					case REC_SIDE_CROP:
+					{
+						int pixels;
+						std::memcpy(&pixels, p, sizeof(pixels));
+						// PCSX2 shows what is left in the same proportions, with black bars beside it.
+						Pcsx2Config::GSOptions options = EmuConfig.GS;
+						options.Crop[0] = options.Crop[2] = std::max(pixels, 0);
+						GSUpdateConfig(options);
+						EmuConfig.GS = options;
+						std::fprintf(stderr, "[ps2x-gs] %d px hidden at each side\n", options.Crop[0]);
 						break;
 					}
 					case REC_UPSCALE:
@@ -674,6 +687,13 @@ PS2XGS_API void ps2xgs_set_movie_playing(int playing)
 		const int value = playing ? 1 : 0;
 		AppendRecord(REC_MOVIE, &value, sizeof(value));
 	}
+}
+
+PS2XGS_API void ps2xgs_set_side_crop(int pixels)
+{
+	std::lock_guard<std::mutex> in(s_in_lock);
+	if (s_open)
+		AppendRecord(REC_SIDE_CROP, &pixels, sizeof(pixels));
 }
 
 PS2XGS_API void ps2xgs_set_osd(int show)

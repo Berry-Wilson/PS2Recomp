@@ -42,6 +42,8 @@ namespace
     std::mutex g_elfNameMutex;
     std::string g_elfName;
     std::atomic<Ps2xGsSetOverlayFn> g_setOverlay{nullptr};
+    std::atomic<Ps2xGsSetSideCropFn> g_setSideCrop{nullptr}; // optional
+    std::atomic<int> g_sideCrop{0};
     std::atomic<Ps2xGsSnapshotFn> g_snapshot{nullptr}; // set once PCSX2's GS is open
     std::atomic<Ps2xGsSetSoftwareRenderingFn> g_setSoftware{nullptr}; // likewise; optional
     std::atomic<Ps2xGsSetMoviePlayingFn> g_setMoviePlaying{nullptr}; // likewise; optional
@@ -114,6 +116,14 @@ void ps2xPcsx2SetOverlay(unsigned line, const char *text, uint32_t rgba)
 {
     if (Ps2xGsSetOverlayFn fn = g_setOverlay.load(std::memory_order_acquire))
         fn(line, text, rgba);
+}
+
+void ps2xPcsx2SetSideCrop(int pixels)
+{
+    if (g_sideCrop.exchange(pixels, std::memory_order_relaxed) == pixels)
+        return;
+    if (Ps2xGsSetSideCropFn fn = g_setSideCrop.load(std::memory_order_acquire))
+        fn(pixels);
 }
 
 void ps2xPcsx2QueueSnapshot(const char *path)
@@ -284,6 +294,7 @@ bool GSPcsx2Backend::Impl::load()
     }
     // Optional: an older DLL without it just shows no overlay.
     g_setOverlay.store(reinterpret_cast<Ps2xGsSetOverlayFn>(get("ps2xgs_set_overlay")), std::memory_order_release);
+    g_setSideCrop.store(reinterpret_cast<Ps2xGsSetSideCropFn>(get("ps2xgs_set_side_crop")), std::memory_order_release);
     setSoftware = reinterpret_cast<Ps2xGsSetSoftwareRenderingFn>(get("ps2xgs_set_software_rendering"));
     setMoviePlaying = reinterpret_cast<Ps2xGsSetMoviePlayingFn>(get("ps2xgs_set_movie_playing"));
     setOsd = reinterpret_cast<Ps2xGsSetOsdFn>(get("ps2xgs_set_osd"));

@@ -58,6 +58,11 @@ void ps2xSetGameElfName(const char *name);
 // until the DLL is loaded.
 void ps2xPcsx2SetOverlay(unsigned line, const char *text, uint32_t rgba);
 
+// Hides this many pixels (of the game's 640-wide picture) at each side, showing what is left in its
+// own proportions with black bars beside it; 0 shows the whole picture. Takes effect from a coming
+// vsync. Nothing happens with a DLL that lacks ps2xgs_set_side_crop.
+void ps2xPcsx2SetSideCrop(int pixels);
+
 // Asks PCSX2 to save the next presented frame as a PNG at `path` (absolute), at its internal
 // resolution. Does nothing until the DLL is open.
 void ps2xPcsx2QueueSnapshot(const char *path);

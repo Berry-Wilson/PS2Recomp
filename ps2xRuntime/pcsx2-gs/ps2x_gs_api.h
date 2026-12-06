@@ -46,6 +46,7 @@ typedef void (*Ps2xGsSetOverlayFn)(unsigned line, const char *text, unsigned rgb
 typedef void (*Ps2xGsSetSoftwareRenderingFn)(int software);
 typedef void (*Ps2xGsSetMoviePlayingFn)(int playing);
 typedef void (*Ps2xGsSetOsdFn)(int show);
+typedef void (*Ps2xGsSetSideCropFn)(int pixels);
 
 // Returns 1 on success.
 // int ps2xgs_open(const Ps2xGsConfig *config);
@@ -73,6 +74,9 @@ typedef void (*Ps2xGsSetOsdFn)(int show);
 // void ps2xgs_set_movie_playing(int playing);
 // Shows or hides PCSX2's statistics overlay while running (Ps2xGsConfig.osd is how it starts).
 // void ps2xgs_set_osd(int show);
+// Hides this many pixels (of the game's own resolution) at each side of the picture, from the next
+// vsync on; what is left keeps its proportions, with black bars beside it. 0 shows it all again.
+// void ps2xgs_set_side_crop(int pixels);
 
 #ifdef __cplusplus
 }
