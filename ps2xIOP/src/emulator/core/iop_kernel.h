@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ps2x/savestate.h"
+
 #include "iop_cpu.h"
 
 #include <cstddef>
@@ -46,6 +48,8 @@ namespace ps2x::iop::detail
     class IopKernel
     {
     public:
+        // Save states (see ps2x/savestate.h).
+        void serialize(ps2x::savestate::Archive &archive);
         explicit IopKernel(IopMemory &memory) noexcept;
 
         void reset();

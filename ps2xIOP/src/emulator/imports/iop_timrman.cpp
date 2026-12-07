@@ -473,4 +473,10 @@ namespace ps2x::iop::detail
         }
         return next;
     }
+
+    void IopTimrman::serialize(ps2x::savestate::Archive &a)
+    {
+        a.raw(m_timers);
+        a(m_holdMode, m_servicing);
+    }
 }

@@ -741,4 +741,61 @@ namespace ps2x::iop::detail
                 thread.state = IopThreadState::Dead;
         }
     }
+
+    void IopKernel::serialize(ps2x::savestate::Archive &a)
+    {
+        uint64_t count = m_threads.size();
+        a(count);
+        if (a.loading())
+        {
+            m_threads.clear();
+            for (uint64_t i = 0; i < count; ++i)
+            {
+                int id = 0;
+                a(id);
+                IopThread &thread = m_threads[id];
+                a.raw(thread);
+            }
+        }
+        else
+        {
+            for (auto &[id, thread] : m_threads)
+            {
+                int key = id;
+                a(key);
+                a.raw(thread);
+            }
+        }
+        count = m_semaphores.size();
+        a(count);
+        if (a.loading())
+            m_semaphores.clear();
+        auto semaphore = m_semaphores.begin();
+        for (uint64_t i = 0; i < count; ++i)
+        {
+            int id = a.saving() ? semaphore->first : 0;
+            a(id);
+            Semaphore &item = a.saving() ? (semaphore++)->second : m_semaphores[id];
+            a(item.id, item.attr, item.option, item.current, item.maximum);
+        }
+        count = m_eventFlags.size();
+        a(count);
+        if (a.loading())
+            m_eventFlags.clear();
+        auto flag = m_eventFlags.begin();
+        for (uint64_t i = 0; i < count; ++i)
+        {
+            int id = a.saving() ? flag->first : 0;
+            a(id);
+            EventFlag &item = a.saving() ? (flag++)->second : m_eventFlags[id];
+            a(item.id, item.bits, item.attr, item.option);
+        }
+        int current = m_currentThread ? m_currentThread->id : 0;
+        a(m_nextThreadId, m_nextSemaphoreId, m_nextEventFlagId, current);
+        if (a.loading())
+        {
+            auto it = m_threads.find(current);
+            m_currentThread = current != 0 && it != m_threads.end() ? &it->second : nullptr;
+        }
+    }
 }

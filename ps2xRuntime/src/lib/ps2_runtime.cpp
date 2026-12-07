@@ -10,6 +10,9 @@
 
 #include "runtime/gs/gs_pcsx2_backend.h"
 #include "runtime/host_display.h"
+#include "runtime/audio_volume.h"
+#include "runtime/memcard_backup.h"
+#include "runtime/notice.h"
 #include "imgui.h"
 
 #endif
@@ -25,6 +28,7 @@
 #include "ps2x/iop/iop_subsystem.h"
 
 #include <iostream>
+#include <tuple>
 #include <stdexcept>
 #include <fstream>
 #include <algorithm>
@@ -1316,6 +1320,8 @@ PS2Runtime::~PS2Runtime()
     try
     {
         requestStop();
+        if (m_saveStateWriter.joinable())
+            m_saveStateWriter.join(); // a save state on its way to the disk
         m_memory.stopVif1Worker(); // it runs VU1 programs on m_vu1 and feeds m_gs
         m_iopSubsystem.reset();
         m_iopHost.reset();
@@ -3340,12 +3346,7 @@ bool PS2Runtime::eeCheckpointDue(uint32_t cycles) noexcept
 {
     const uint64_t currentTick = m_eeScheduler->currentVSyncTick();
     const uint64_t waitTicks = std::max<uint64_t>(1u, ticks);
-    m_eeScheduler->waitVSync(currentTick + waitTicks - 1u,
-                             0,
-                             [resumePc](R5900Context &context)
-                             {
-                                 context.pc = resumePc;
-                             });
+    m_eeScheduler->waitVSyncResumeAt(currentTick + waitTicks - 1u, 0, resumePc);
 }
 
 void PS2Runtime::addEeExitHandler(int threadId, uint32_t function, uint32_t argument)
@@ -3491,12 +3492,15 @@ void PS2Runtime::run()
 
     std::atomic<bool> gameThreadFinished{false};
 
+    ps2x::memcard_backup::start(getIoPaths().mcRoot);
+
     std::thread gameThread([&]()
                            {
         ThreadNaming::SetCurrentThreadName("GameThread");
         try
         {
             m_eeScheduler->reset(m_memory.getRDRAM(), m_cpuContext);
+            m_eeScheduler->setSafePointHandler([this] { return onSaveStateSafePoint(); });
             m_eeScheduler->run();
             uint32_t pc = m_debugPc.load(std::memory_order_relaxed);
             RUNTIME_LOG("Game thread returned. PC=0x" << std::hex << pc
@@ -3567,7 +3571,6 @@ void PS2Runtime::run()
         UploadFrame(display, this, presentWidth, presentHeight);
 
         {
-            const double now = hostinput::GetTime();
             const double s_vsyncsPerSecond = MeasureVsyncRate(m_memory.gs(), eeScheduler());
             char text[32];
             std::snprintf(text, sizeof(text), "VSync/s: %.1f", s_vsyncsPerSecond);
@@ -3575,16 +3578,13 @@ void PS2Runtime::run()
 
             // After F5 steps PCSX2's internal resolution, show the new one for two seconds.
             static int s_shownRate = g_ps2xUpscaleRate.load(std::memory_order_relaxed);
-            static double s_rateShownUntil = 0.0;
             const int rate = g_ps2xUpscaleRate.load(std::memory_order_relaxed);
             if (rate != s_shownRate)
             {
                 s_shownRate = rate;
-                s_rateShownUntil = now + 2.0;
+                ps2x::notice::show("Internal resolution: " + std::to_string(rate) + "x", 2.0);
             }
-            char notice[40] = "";
-            if (now < s_rateShownUntil)
-                std::snprintf(notice, sizeof(notice), "Internal resolution: %dx", rate);
+            const std::string notice = ps2x::notice::current();
             // F3 shows and hides the rate.
             static bool s_showRate = false;
             if (hostinput::IsKeyPressed(KEY_F3))
@@ -3592,9 +3592,65 @@ void PS2Runtime::run()
             // F11 switches between full screen and a window.
             if (hostinput::IsKeyPressed(KEY_F11))
                 display.toggleFullscreen();
+            // F9 and F10 turn the volume down and up to the next multiple of ten.
+            for (const auto &[key, up] : {std::pair{KEY_F9, false}, std::pair{KEY_F10, true}})
+            {
+                if (!hostinput::IsKeyPressed(key))
+                    continue;
+                const int current = ps2x::audio_volume::percent();
+                ps2x::audio_volume::setPercent(up ? (current / 10 + 1) * 10 : (current + 9) / 10 * 10 - 10);
+                const int volume = ps2x::audio_volume::percent();
+                ps2x::notice::show(volume == 0 ? std::string("Volume: muted") : "Volume: " + std::to_string(volume) + "%", 1.5);
+            }
+            // Save states: F6 saves to the current slot, F8 loads it, F7 picks the next slot.
+            static int s_stateSlot = 1;
+            constexpr int kStateSlots = 5;
+            if (hostinput::IsKeyPressed(KEY_F7))
+            {
+                s_stateSlot = s_stateSlot % kStateSlots + 1;
+                ps2x::notice::show("Save state slot " + std::to_string(s_stateSlot), 1.5);
+            }
+            // PS2X_SAVESTATE_AT=<vsync>:save|load:<slot>,...: saves or loads at those frames (testing).
+            static std::vector<std::tuple<uint64_t, bool, int>> s_stateAt = []
+            {
+                std::vector<std::tuple<uint64_t, bool, int>> list;
+                const char *value = std::getenv("PS2X_SAVESTATE_AT");
+                std::string text = value ? value : "";
+                size_t start = 0;
+                while (start < text.size())
+                {
+                    size_t end = text.find(',', start);
+                    if (end == std::string::npos)
+                        end = text.size();
+                    unsigned long long tick = 0;
+                    char action[8] = {};
+                    int slot = 0;
+                    if (std::sscanf(text.substr(start, end - start).c_str(), "%llu:%7[a-z]:%d", &tick, action, &slot) == 3)
+                        list.emplace_back(tick, std::string(action) == "save", slot);
+                    start = end + 1;
+                }
+                return list;
+            }();
+            for (auto it = s_stateAt.begin(); it != s_stateAt.end();)
+            {
+                if (m_eeScheduler->currentVSyncTick() < std::get<0>(*it))
+                {
+                    ++it;
+                    continue;
+                }
+                if (std::get<1>(*it))
+                    requestSaveState(std::get<2>(*it));
+                else
+                    requestLoadState(std::get<2>(*it));
+                it = s_stateAt.erase(it);
+            }
+            if (hostinput::IsKeyPressed(KEY_F6))
+                requestSaveState(s_stateSlot);
+            if (hostinput::IsKeyPressed(KEY_F8))
+                requestLoadState(s_stateSlot);
             // PCSX2 draws the picture, so these lines go to its overlay.
             ps2xPcsx2SetOverlay(0u, s_showRate ? text : "", rateColor);
-            ps2xPcsx2SetOverlay(1u, notice, IM_COL32(255, 255, 255, 255));
+            ps2xPcsx2SetOverlay(1u, notice.c_str(), IM_COL32(255, 255, 255, 255));
         }
         // The debug panel is not drawn here: PCSX2 owns the picture and its ImGui lives in the DLL, so
         // the panel has nothing to draw into. F1 shows PCSX2's statistics overlay instead.
@@ -3652,6 +3708,7 @@ void PS2Runtime::run()
     {
         gameThread.join();
     }
+    ps2x::memcard_backup::stop();
 
     if (m_debugUiInitialized && m_debugUiShutdownCallback)
     {

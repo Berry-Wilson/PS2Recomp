@@ -110,4 +110,21 @@ namespace ps2x::iop::detail
                                                       100000u);
         return true;
     }
+
+    void IopIntrman::serialize(ps2x::savestate::Archive &a)
+    {
+        a(m_enabled);
+        uint64_t count = m_handlers.size();
+        a(count);
+        if (a.loading())
+            m_handlers.clear();
+        auto it = m_handlers.begin();
+        for (uint64_t i = 0; i < count; ++i)
+        {
+            int id = a.saving() ? it->first : 0;
+            a(id);
+            Handler &item = a.saving() ? (it++)->second : m_handlers[id];
+            a(item.function, item.argument, item.gp);
+        }
+    }
 }

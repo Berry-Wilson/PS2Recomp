@@ -1,3 +1,4 @@
+#include "SaveState.h"
 #include "Common.h"
 #include "CD.h"
 #include "MPEG.h"
@@ -1029,5 +1030,12 @@ namespace ps2_stubs
             *status = 0;
         }
         setReturnS32(ctx, 1);
+    }
+
+    void serializeCdState(ps2x::savestate::Archive &a)
+    {
+        // The disc's file index is the same in every session and is rebuilt on demand.
+        a(g_nextPseudoLbn, g_lastCdError, g_cdMode, g_cdStreamingLbn, g_cdStreamingEndLbn, g_cdInitialized);
+        a.raw(g_cdStreamTiming);
     }
 }

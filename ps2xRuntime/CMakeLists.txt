@@ -398,6 +398,8 @@ add_library(ps2_runtime STATIC
     src/lib/ps2_iop_host.cpp
     src/lib/ps2_memory.cpp
     src/lib/ps2_pad.cpp
+    src/lib/memcard_backup.cpp
+    src/lib/ps2_savestate.cpp
     src/lib/input_bindings.cpp
     src/lib/ps2_rom_device.cpp
     src/lib/ps2_vfs.cpp
@@ -560,7 +562,47 @@ if(PS2X_USE_HOST_DISPLAY)
         src/lib/host_input.cpp
     )
     target_link_libraries(ps2_runtime PUBLIC imgui glfw)
+
+    # Gamepads come from SDL3, not GLFW: it can make them rumble (Xbox, PlayStation and Switch pads)
+    # and follows them being plugged in and out. Only its gamepad side is used and built.
+    set(SDL_SHARED OFF CACHE BOOL "" FORCE)
+    set(SDL_STATIC ON CACHE BOOL "" FORCE)
+    set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
+    set(SDL_EXAMPLES OFF CACHE BOOL "" FORCE)
+    set(SDL_TESTS OFF CACHE BOOL "" FORCE)
+    set(SDL_INSTALL OFF CACHE BOOL "" FORCE)
+    foreach(subsystem AUDIO VIDEO RENDER GPU CAMERA DIALOG TRAY)
+        set(SDL_${subsystem} OFF CACHE BOOL "" FORCE)
+    endforeach()
+    FetchContent_Declare(
+        SDL3
+        GIT_REPOSITORY "https://github.com/libsdl-org/SDL.git"
+        GIT_TAG "release-3.2.10"
+        GIT_SHALLOW TRUE
+        GIT_PROGRESS TRUE
+    )
+    FetchContent_MakeAvailable(SDL3)
+    target_link_libraries(ps2_runtime PUBLIC SDL3::SDL3-static)
 endif()
+
+# Save states are written zstd-compressed (src/lib/ps2_savestate.cpp). Only the static library is built.
+include(FetchContent)
+set(ZSTD_BUILD_PROGRAMS OFF CACHE BOOL "" FORCE)
+set(ZSTD_BUILD_SHARED OFF CACHE BOOL "" FORCE)
+set(ZSTD_BUILD_STATIC ON CACHE BOOL "" FORCE)
+set(ZSTD_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(ZSTD_LEGACY_SUPPORT OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(
+    zstd
+    GIT_REPOSITORY "https://github.com/facebook/zstd.git"
+    GIT_TAG "v1.5.7"
+    GIT_SHALLOW TRUE
+    GIT_PROGRESS TRUE
+    SOURCE_SUBDIR build/cmake
+)
+FetchContent_MakeAvailable(zstd)
+target_link_libraries(ps2_runtime PRIVATE libzstd_static)
+target_include_directories(ps2_runtime PRIVATE "${zstd_SOURCE_DIR}/lib")
 target_link_libraries(ps2EntryRunner
     PRIVATE
     ps2_runtime

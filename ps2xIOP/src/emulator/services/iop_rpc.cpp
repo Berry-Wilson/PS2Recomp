@@ -346,4 +346,30 @@ namespace ps2x::iop::detail
         const auto server = m_servers.find(sid);
         return server != m_servers.end() && server->second.function != 0u;
     }
+
+    void IopRpcBridge::serialize(ps2x::savestate::Archive &a)
+    {
+        uint64_t count = m_servers.size();
+        a(count);
+        std::vector<uint32_t> keys;
+        if (a.saving())
+        {
+            for (const auto &entry : m_servers)
+                keys.push_back(entry.first);
+            std::sort(keys.begin(), keys.end());
+        }
+        else
+        {
+            m_servers.clear();
+            keys.resize(static_cast<size_t>(count));
+        }
+        for (uint32_t &key : keys)
+        {
+            a(key);
+            RpcServer &item = m_servers[key];
+            a(item.sid, item.serverData, item.function, item.gp, item.buffer, item.callback, item.callbackBuffer,
+              item.queue);
+        }
+        a(m_nextDmaId, m_sifInitialized);
+    }
 }

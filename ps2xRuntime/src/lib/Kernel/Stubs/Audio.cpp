@@ -1,3 +1,4 @@
+#include "SaveState.h"
 #include "Common.h"
 #include "Audio.h"
 
@@ -653,5 +654,13 @@ namespace ps2_stubs
     void sceSynthSizerLfoTriangle(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         TODO_NAMED("sceSynthSizerLfoTriangle", rdram, ctx, runtime);
+    }
+
+    void serializeAudioStubState(ps2x::savestate::Archive &a)
+    {
+        std::lock_guard<std::mutex> lock(g_audio_stub_mutex);
+        a(g_audio_stub_state.initialized);
+        a.raw(g_audio_stub_state.voiceTransfers);
+        a.raw(g_audio_stub_state.blockTransfers);
     }
 }

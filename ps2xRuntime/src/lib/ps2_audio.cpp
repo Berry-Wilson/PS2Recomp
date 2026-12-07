@@ -1,5 +1,6 @@
 #include "runtime/ps2_audio.h"
 #include "runtime/ps2_memory.h"
+#include "runtime/audio_volume.h"
 #include "runtime/fast_frames.h"
 #include "ps2_host_backend.h"
 #include <algorithm>
@@ -95,6 +96,7 @@ struct PS2AudioBackend::Impl
     std::atomic<uint64_t> readPos{0};
     double fraction = 0.0;
     bool playing = false;
+    float gain = 1.0f; // the master volume as last applied; moves to a new one over one device buffer
     std::atomic<uint64_t> underruns{0};
     std::atomic<uint64_t> droppedFrames{0};
     std::atomic<uint64_t> skippedFrames{0}; // surplus from fast frames (runtime/fast_frames.h)
@@ -150,6 +152,20 @@ void PS2AudioBackend::Impl::pull(int16_t *out, unsigned int frames)
     }
     if (produced < frames)
         std::memset(out + produced * 2u, 0, (frames - produced) * 2u * sizeof(int16_t));
+
+    // The master volume, faded across this buffer when it changes so the step doesn't click.
+    const float target = ps2x::audio_volume::gain();
+    if (target != 1.0f || gain != 1.0f)
+    {
+        const float step = frames ? (target - gain) / static_cast<float>(frames) : 0.0f;
+        for (unsigned int i = 0; i < frames; ++i)
+        {
+            const float g = gain + step * static_cast<float>(i + 1u);
+            out[i * 2u] = static_cast<int16_t>(static_cast<float>(out[i * 2u]) * g);
+            out[i * 2u + 1u] = static_cast<int16_t>(static_cast<float>(out[i * 2u + 1u]) * g);
+        }
+        gain = target;
+    }
 }
 
 void PS2AudioBackend::Impl::streamCallback(void *buffer, unsigned int frames)

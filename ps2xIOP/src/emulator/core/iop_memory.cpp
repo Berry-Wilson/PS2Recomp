@@ -432,4 +432,26 @@ namespace ps2x::iop::detail
         }
         return result;
     }
+
+    void IopMemory::serialize(ps2x::savestate::Archive &a)
+    {
+        a.bytes(m_ram.data(), m_ram.size());
+        a.bytes(m_owned.data(), m_owned.size());
+        a.bytes(m_scratch.data(), m_scratch.size());
+        a(m_hardware);
+        uint64_t count = m_allocations.size();
+        a(count);
+        if (a.loading())
+            m_allocations.resize(static_cast<size_t>(count));
+        for (Allocation &allocation : m_allocations)
+            a(allocation.address, allocation.size);
+        a(m_heapCursor, m_interruptStatus, m_interruptMask, m_interruptControl);
+        bool hasDma = m_dmaStart.has_value();
+        a(hasDma);
+        if (a.loading())
+            m_dmaStart = hasDma ? std::optional<DmaStart>(DmaStart{}) : std::nullopt;
+        if (hasDma)
+            a(m_dmaStart->irq, m_dmaStart->delayCycles);
+        m_spu2.serialize(a, m_ram.data(), static_cast<uint32_t>(m_ram.size()));
+    }
 }

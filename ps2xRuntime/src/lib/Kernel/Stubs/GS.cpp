@@ -1,3 +1,4 @@
+#include "SaveState.h"
 #include "Common.h"
 #include "GS.h"
 #include "ps2_log.h"
@@ -1563,5 +1564,10 @@ namespace ps2_stubs
     void sceVif1PkTerminate(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         setReturnU32(ctx, terminatePacketBuilderState(rdram, ctx, runtime));
+    }
+
+    void serializeGsStubState(ps2x::savestate::Archive &a)
+    {
+        a.raw(g_gparam);
     }
 }

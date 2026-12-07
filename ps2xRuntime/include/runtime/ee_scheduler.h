@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ps2_runtime.h"
+#include "ps2x/savestate.h"
 
 #include <array>
 #include <atomic>
@@ -79,6 +80,9 @@ struct EeWaitState
 {
     EeWaitReason reason = EeWaitReason::None;
     EeWaitPayload payload{};
+    // Where the thread goes on when the wait ends (0: from where it stopped). Plain data, unlike
+    // completion, so a thread waiting this way can be saved in a save state.
+    uint32_t resumePc = 0;
     std::function<void(R5900Context &)> completion;
 };
 
@@ -134,6 +138,20 @@ struct GuestThread
     {
         return invocations.empty() ? context : invocations.back().context;
     }
+
+    // Only for a thread with no C++ callbacks and no interrupt running on it
+    // (EeScheduler::whyNotSaveable checks that first).
+    void serialize(ps2x::savestate::Archive &a)
+    {
+        a(id, context, entry, stack, stackSize, gp, attr, option, arg, initialPriority, currentPriority,
+          status, suspendCount, wakeupCount, ownsStack, tlsBase, wait.reason, wait.payload, wait.resumePc);
+        if (a.loading())
+        {
+            wait.completion = {};
+            resumeCompletion = {};
+            invocations.clear();
+        }
+    }
 };
 
 struct EeSemaphore
@@ -145,6 +163,8 @@ struct EeSemaphore
     uint32_t attr = 0;
     uint32_t option = 0;
     std::deque<int> waiters;
+
+    void serialize(ps2x::savestate::Archive &a) { a(id, count, maxCount, initCount, attr, option, waiters); }
 };
 
 struct EeEventFlag
@@ -155,6 +175,8 @@ struct EeEventFlag
     uint32_t initBits = 0;
     uint32_t bits = 0;
     std::deque<int> waiters;
+
+    void serialize(ps2x::savestate::Archive &a) { a(id, attr, option, initBits, bits, waiters); }
 };
 
 struct EeAlarm
@@ -344,6 +366,8 @@ public:
     [[nodiscard]] bool fastFrames() const noexcept;
 
     [[noreturn]] void waitVSync(uint64_t afterTick, int fixedResult = -1, std::function<void(R5900Context &)> completion = {});
+    // waitVSync, then the thread goes on at resumePc.
+    [[noreturn]] void waitVSyncResumeAt(uint64_t afterTick, int fixedResult, uint32_t resumePc);
     void completeVSync(uint64_t tick);
     void completeExternalWait(uint32_t type, uint64_t token, int result);
     // Blocks the current thread for a short guest time, with no host sleep, so events are delivered
@@ -369,6 +393,17 @@ public:
 
     [[nodiscard]] EeKernelSnapshot snapshot() const;
     void publishSnapshot();
+
+    // Save states. requestSafePoint (any thread) makes the executor call the handler the next time no
+    // guest code is running and no thread is ready, between frames. The handler returns true if it
+    // replaced the machine's state (a load), so the scheduler starts over from the loaded state.
+    using SafePointHandler = std::function<bool()>;
+    void setSafePointHandler(SafePointHandler handler) { m_safePointHandler = std::move(handler); }
+    void requestSafePoint() noexcept;
+    // Empty when every thread and pending event is plain data that a save state can hold; otherwise
+    // what is in the way (a C++ callback a wait or interrupt is still holding).
+    [[nodiscard]] std::string whyNotSaveable() const;
+    void serialize(ps2x::savestate::Archive &archive);
 
 private:
     struct ScheduledEvent
@@ -478,6 +513,9 @@ private:
     uint32_t m_gsVSyncCallbackSp = 0;
     std::unordered_map<uint64_t, uint32_t> m_invocationStackTops;
     std::atomic<uint64_t> m_nextDeadlineCycle{0};
+
+    SafePointHandler m_safePointHandler;
+    std::atomic<bool> m_safePointRequested{false};
 
     mutable std::mutex m_snapshotMutex;
     EeKernelSnapshot m_snapshot;

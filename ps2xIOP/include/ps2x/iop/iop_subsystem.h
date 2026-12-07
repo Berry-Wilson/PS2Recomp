@@ -2,6 +2,7 @@
 
 #include "ps2x/iop/iop_host.h"
 #include "ps2x/iop/iop_types.h"
+#include "ps2x/savestate.h"
 
 #include <memory>
 #include <string>
@@ -42,6 +43,10 @@ namespace ps2x::iop
         [[nodiscard]] bool isMemoryRange(uint32_t address, size_t size) const;
 
         [[nodiscard]] DebugSnapshot debugSnapshot() const;
+
+        // Save states: the emulated IOP (its RAM, threads, sound chip and modules). Its HLE services
+        // keep nothing between calls. Only from the EE thread while the IOP isn't running.
+        void serialize(ps2x::savestate::Archive &archive);
 
     private:
         class Impl;

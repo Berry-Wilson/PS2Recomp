@@ -372,6 +372,23 @@ namespace ps2x::iop::detail
                 (void)kernel.setInternalEventFlag(interruptEventFlagId, kCdvdInterruptReadyBits);
         }
 
+    public:
+        // The disc's index (nodes, metadataSectors) and open host files are left as they are: they
+        // describe the same disc in every session.
+        void serialize(ps2x::savestate::Archive &a)
+        {
+            a(callback.address, callback.gp);
+            bool hasCompletion = completionCallback.has_value();
+            a(hasCompletion);
+            if (a.loading())
+                completionCallback = hasCompletion ? std::optional<CompletionCallback>(CompletionCallback{}) : std::nullopt;
+            if (hasCompletion)
+                a(completionCallback->address, completionCallback->gp, completionCallback->reason);
+            a(initialized, mediaMode, currentLsn, lastError, streamFlag, lastReadTimeout, interruptEventFlagId);
+        }
+
+    private:
+
         void closeFiles()
         {
             if (imageHandle != 0u)
@@ -742,6 +759,11 @@ namespace ps2x::iop::detail
     bool IopCdvd::dispatchImport(uint16_t ordinal, IopCpuState &cpu)
     {
         return m_impl->dispatchImport(ordinal, cpu);
+    }
+
+    void IopCdvd::serialize(ps2x::savestate::Archive &a)
+    {
+        m_impl->serialize(a);
     }
 
     std::optional<IopCdvd::CompletionCallback> IopCdvd::takeCompletionCallback() noexcept

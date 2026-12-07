@@ -1995,3 +1995,22 @@ void GS::updatePreferredDisplaySourceForDraw(const GSPrimitiveBatch &batch)
         m_hasPreferredDisplaySource = true;
     }
 }
+
+void GS::serialize(ps2x::savestate::Archive &a)
+{
+    std::lock_guard<std::recursive_mutex> lock(m_stateMutex);
+    a.raw(m_ctx);
+    a.raw(m_prim);
+    a.raw(m_primRegister);
+    a.raw(m_prmodeRegister);
+    a(m_curR, m_curG, m_curB, m_curA, m_curQ, m_curS, m_curT, m_curU, m_curV, m_curFog, m_fogR, m_fogG, m_fogB,
+      m_prmodecont, m_pabe, m_scanmsk, m_dimx, m_dthe, m_colclamp);
+    a.raw(m_texa);
+    a.raw(m_texclut);
+    a.raw(m_bitbltbuf);
+    a.raw(m_trxpos);
+    a.raw(m_trxreg);
+    a(m_trxdir);
+    a.raw(m_vtxQueue);
+    a(m_vtxCount, m_vtxIndex);
+}

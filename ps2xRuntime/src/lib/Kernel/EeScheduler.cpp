@@ -175,6 +175,11 @@ void EeScheduler::run()
             GuestThread *next = selectReady();
             if (!next && m_pendingInvocations.empty())
             {
+                if (m_safePointHandler && m_safePointRequested.exchange(false, std::memory_order_acq_rel) &&
+                    m_safePointHandler())
+                {
+                    continue; // a save state was loaded: start over from it
+                }
                 copyMainContextToRuntime();
                 publishIdleDebugContext();
                 publishSnapshot();
@@ -1344,10 +1349,20 @@ uint32_t EeScheduler::setGsVSyncCallback(uint32_t callback, uint32_t gp, uint32_
 
 [[noreturn]] void EeScheduler::waitVSync(uint64_t afterTick, int fixedResult, std::function<void(R5900Context &)> completion)
 {
-    blockCurrent(EeWaitState{
-        EeWaitReason::VSync,
-        EeVSyncWait{afterTick, fixedResult},
-        std::move(completion)});
+    EeWaitState wait{};
+    wait.reason = EeWaitReason::VSync;
+    wait.payload = EeVSyncWait{afterTick, fixedResult};
+    wait.completion = std::move(completion);
+    blockCurrent(std::move(wait));
+}
+
+[[noreturn]] void EeScheduler::waitVSyncResumeAt(uint64_t afterTick, int fixedResult, uint32_t resumePc)
+{
+    EeWaitState wait{};
+    wait.reason = EeWaitReason::VSync;
+    wait.payload = EeVSyncWait{afterTick, fixedResult};
+    wait.resumePc = resumePc;
+    blockCurrent(std::move(wait));
 }
 
 void EeScheduler::completeVSync(uint64_t tick)
@@ -1428,7 +1443,10 @@ void EeScheduler::completeExternalWait(uint32_t type, uint64_t token, int result
                                             uint64_t token,
                                             std::function<void(R5900Context &)> completion)
 {
-    EeWaitState wait{reason, EeExternalWait{type, token}, std::move(completion)};
+    EeWaitState wait{};
+    wait.reason = reason;
+    wait.payload = EeExternalWait{type, token};
+    wait.completion = std::move(completion);
     blockCurrent(std::move(wait));
 }
 
@@ -1784,8 +1802,13 @@ void EeScheduler::blockCurrent(EeWaitState wait)
 void EeScheduler::makeReady(GuestThread &item, int result, bool interruptSafe)
 {
     auto completion = std::move(item.wait.completion);
+    const uint32_t resumePc = item.wait.resumePc;
     item.wait = {};
     setReturnS32(&item.activeContext(), result);
+    if (resumePc != 0u)
+    {
+        item.activeContext().pc = resumePc;
+    }
     item.resumeCompletion = std::move(completion);
     if (item.suspendCount != 0)
     {
@@ -2265,3 +2288,93 @@ void EeScheduler::publishIdleDebugContext()
     }
 }
 
+// ---- Save states ----------------------------------------------------------------------------
+
+void EeScheduler::requestSafePoint() noexcept
+{
+    m_safePointRequested.store(true, std::memory_order_release);
+    m_eventCv.notify_one();
+}
+
+std::string EeScheduler::whyNotSaveable() const
+{
+    for (const auto &[id, item] : m_threads)
+    {
+        if (item.wait.completion || item.resumeCompletion)
+        {
+            return "thread " + std::to_string(id) + " is waiting on the disc, a movie or the IOP";
+        }
+        if (!item.invocations.empty())
+        {
+            return "an interrupt handler is running on thread " + std::to_string(id);
+        }
+    }
+    if (!m_pendingInvocations.empty())
+    {
+        return "an interrupt handler is queued";
+    }
+    std::lock_guard lock(m_eventMutex);
+    if (!m_events.empty())
+    {
+        return "an event is queued";
+    }
+    return {};
+}
+
+void EeScheduler::serialize(ps2x::savestate::Archive &a)
+{
+    // Host times are kept relative to now: a state loaded later carries on with the same gaps.
+    const auto now = std::chrono::steady_clock::now();
+    struct Deadline
+    {
+        uint64_t deadlineCycle = 0;
+        int64_t hostOffsetNs = 0;
+        EeEvent event{};
+        uint64_t sequence = 0;
+    };
+    std::vector<Deadline> deadlines;
+    std::lock_guard lock(m_eventMutex);
+    if (a.saving())
+    {
+        for (const ScheduledEvent &item : m_deadlines)
+        {
+            deadlines.push_back({item.deadlineCycle,
+                                 std::chrono::duration_cast<std::chrono::nanoseconds>(item.hostDeadline - now).count(),
+                                 item.event, item.sequence});
+        }
+    }
+    a.raw(m_vu0Owner);
+    a(m_vu0Shared, m_readyQueues, m_threads, m_semaphores, m_eventFlags, m_alarms, m_intcHandlers, m_dmacHandlers);
+    a(m_nextThreadId, m_nextInvocationThreadId, m_nextSemaphoreId, m_nextEventFlagId, m_nextAlarmId,
+      m_nextIntcHandlerId, m_nextDmacHandlerId, m_intcHeadOrder, m_intcTailOrder, m_dmacHeadOrder,
+      m_dmacTailOrder, m_enabledIntcMask, m_enabledDmacMask, m_currentThreadId, m_rescheduleRequested,
+      m_timeSliceExpired, m_insideInterrupt, m_pendingEeTimerInterrupts, m_eeCycle, m_sliceEndCycle);
+    uint64_t count = deadlines.size();
+    a(count);
+    if (a.loading())
+    {
+        deadlines.resize(static_cast<size_t>(count));
+    }
+    for (Deadline &item : deadlines)
+    {
+        a(item.deadlineCycle, item.hostOffsetNs, item.event.type, item.event.id, item.event.value, item.sequence);
+    }
+    a(m_eventSequence, m_invocationSequence, m_vsyncTick, m_vsyncFlagAddress, m_vsyncTickAddress,
+      m_gsVSyncCallback, m_gsVSyncCallbackGp, m_gsVSyncCallbackSp, m_invocationStackTops);
+    if (a.loading())
+    {
+        m_deadlines.clear();
+        for (const Deadline &item : deadlines)
+        {
+            m_deadlines.push_back(ScheduledEvent{item.deadlineCycle,
+                                                 now + std::chrono::nanoseconds(std::max<int64_t>(item.hostOffsetNs, 0)),
+                                                 item.event, item.sequence});
+        }
+        updateNextDeadline();
+        m_events.clear();
+        m_pendingInvocations.clear();
+        m_vsyncHostNs.store(std::chrono::duration_cast<std::chrono::nanoseconds>(now.time_since_epoch()).count(),
+                            std::memory_order_release);
+        m_checkpointPending.store(true, std::memory_order_release);
+    }
+}

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ps2x/savestate.h"
+
 #include "iop_spu2.h"
 
 #include <cstddef>
@@ -15,6 +17,8 @@ namespace ps2x::iop::detail
     class IopMemory
     {
     public:
+        // Save states (see ps2x/savestate.h).
+        void serialize(ps2x::savestate::Archive &archive);
         static constexpr uint32_t RamSize = 8u * 1024u * 1024u;
         static constexpr uint32_t ScratchBase = 0x1F800000u;
         static constexpr uint32_t ScratchSize = 0x400u;

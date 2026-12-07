@@ -192,4 +192,20 @@ namespace ps2x::iop::detail
                 ++library;
         }
     }
+
+    void IopImportRegistry::serialize(ps2x::savestate::Archive &a)
+    {
+        uint64_t count = m_libraries.size();
+        a(count);
+        if (a.loading())
+            m_libraries.clear();
+        auto it = m_libraries.begin();
+        for (uint64_t i = 0; i < count; ++i)
+        {
+            uint32_t key = a.saving() ? it->first : 0u;
+            a(key);
+            ExportLibrary &item = a.saving() ? (it++)->second : m_libraries[key];
+            a(item.tableAddress, item.version, item.name, item.functions);
+        }
+    }
 }

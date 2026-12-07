@@ -88,4 +88,14 @@ namespace ps2x::iop::detail
             return false;
         }
     }
+
+    void IopIoman::serialize(ps2x::savestate::Archive &a)
+    {
+        uint64_t count = m_devices.size();
+        a(count);
+        if (a.loading())
+            m_devices.resize(static_cast<size_t>(count));
+        for (Device &device : m_devices)
+            a(device.address, device.gp, device.name);
+    }
 }

@@ -2,6 +2,7 @@
 
 #include "ps2x/iop/iop_host.h"
 #include "ps2x/iop/iop_types.h"
+#include "ps2x/savestate.h"
 
 #include <cstdint>
 #include <memory>
@@ -41,6 +42,9 @@ namespace ps2x::iop::detail
         [[nodiscard]] uint32_t loadedModuleCount() const noexcept;
         [[nodiscard]] uint32_t threadCount() const noexcept;
         [[nodiscard]] uint32_t rpcServerCount() const noexcept;
+
+        // Save states: everything of the emulated IOP. Only between runs.
+        void serialize(ps2x::savestate::Archive &archive);
 
     private:
         class Impl;

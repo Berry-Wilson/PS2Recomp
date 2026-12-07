@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ps2x/savestate.h"
+
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -13,6 +15,8 @@ namespace ps2x::iop::detail
     class IopIoman
     {
     public:
+        // Save states (see ps2x/savestate.h).
+        void serialize(ps2x::savestate::Archive &archive);
         explicit IopIoman(IopMemory &memory) noexcept;
 
         void reset();

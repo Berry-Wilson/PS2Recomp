@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ps2x/savestate.h"
+
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -18,6 +20,8 @@ namespace ps2x::iop::detail
     class IopCdvd
     {
     public:
+        // Save states (see ps2x/savestate.h).
+        void serialize(ps2x::savestate::Archive &archive);
         struct CompletionCallback
         {
             uint32_t address = 0u;

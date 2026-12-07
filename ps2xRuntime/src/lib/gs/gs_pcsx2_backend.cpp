@@ -47,6 +47,9 @@ namespace
     std::atomic<Ps2xGsSnapshotFn> g_snapshot{nullptr}; // set once PCSX2's GS is open
     std::atomic<Ps2xGsSetSoftwareRenderingFn> g_setSoftware{nullptr}; // likewise; optional
     std::atomic<Ps2xGsSetMoviePlayingFn> g_setMoviePlaying{nullptr}; // likewise; optional
+    std::atomic<Ps2xGsSaveStateFn> g_saveState{nullptr};             // likewise; optional (save states)
+    std::atomic<Ps2xGsLoadStateFn> g_loadState{nullptr};
+    std::atomic<Ps2xGsFreeStateFn> g_freeState{nullptr};
     std::atomic<int> g_vsyncsSinceMoviePicture{1 << 20}; // vsyncs since the MPEG decoder last gave a picture
     bool g_movieSoftware = false;                         // the software renderer is on for a movie (GS thread)
     bool g_movieTold = false;                             // PCSX2 was last told a movie plays (GS thread)
@@ -138,6 +141,34 @@ void ps2xPcsx2NoteMoviePicture(uint32_t width, uint32_t height)
     // draws as usual (Drakengard's 96x128 talking portraits).
     if (width >= 320u && height >= 224u)
         g_vsyncsSinceMoviePicture.store(0, std::memory_order_relaxed);
+}
+
+bool ps2xPcsx2CanSaveState()
+{
+    return g_saveState.load(std::memory_order_acquire) && g_loadState.load(std::memory_order_acquire) &&
+           g_freeState.load(std::memory_order_acquire);
+}
+
+std::vector<uint8_t> ps2xPcsx2SaveState()
+{
+    std::vector<uint8_t> state;
+    Ps2xGsSaveStateFn save = g_saveState.load(std::memory_order_acquire);
+    Ps2xGsFreeStateFn release = g_freeState.load(std::memory_order_acquire);
+    if (!save || !release)
+        return state;
+    unsigned bytes = 0;
+    if (void *data = save(&bytes))
+    {
+        state.assign(static_cast<const uint8_t *>(data), static_cast<const uint8_t *>(data) + bytes);
+        release(data);
+    }
+    return state;
+}
+
+bool ps2xPcsx2LoadState(const std::vector<uint8_t> &state)
+{
+    Ps2xGsLoadStateFn load = g_loadState.load(std::memory_order_acquire);
+    return load && !state.empty() && load(state.data(), static_cast<unsigned>(state.size())) == 1;
 }
 
 bool ps2xPcsx2MoviePlaying()
@@ -236,6 +267,9 @@ struct GSPcsx2Backend::Impl
     Ps2xGsSetSoftwareRenderingFn setSoftware = nullptr; // optional: older DLLs keep the GPU renderer for movies
     Ps2xGsSetMoviePlayingFn setMoviePlaying = nullptr;   // optional: older DLLs stretch movies in widescreen
     Ps2xGsSetOsdFn setOsd = nullptr;                     // optional: with older DLLs F1 does nothing
+    Ps2xGsSaveStateFn saveState = nullptr;               // optional: older DLLs have no save states
+    Ps2xGsLoadStateFn loadState = nullptr;
+    Ps2xGsFreeStateFn freeState = nullptr;
     bool osd = false;                                    // PCSX2's statistics overlay is showing
     Ps2xGsCloseFn close = nullptr;
 
@@ -298,6 +332,9 @@ bool GSPcsx2Backend::Impl::load()
     setSoftware = reinterpret_cast<Ps2xGsSetSoftwareRenderingFn>(get("ps2xgs_set_software_rendering"));
     setMoviePlaying = reinterpret_cast<Ps2xGsSetMoviePlayingFn>(get("ps2xgs_set_movie_playing"));
     setOsd = reinterpret_cast<Ps2xGsSetOsdFn>(get("ps2xgs_set_osd"));
+    saveState = reinterpret_cast<Ps2xGsSaveStateFn>(get("ps2xgs_save_state"));
+    loadState = reinterpret_cast<Ps2xGsLoadStateFn>(get("ps2xgs_load_state"));
+    freeState = reinterpret_cast<Ps2xGsFreeStateFn>(get("ps2xgs_free_state"));
     std::cerr << "[GSPcsx2Backend] loaded " << dll.string() << std::endl;
     return true;
 #else
@@ -355,6 +392,13 @@ void GSPcsx2Backend::Impl::ensureOpen()
         g_snapshot.store(snapshot, std::memory_order_release);
         g_setSoftware.store(setSoftware, std::memory_order_release);
         g_setMoviePlaying.store(setMoviePlaying, std::memory_order_release);
+        // Save states need every picture to go straight to PCSX2, which frame interpolation holds back.
+        if (envFloat("PS2X_FRAME_INTERPOLATION", 0.0f) == 0.0f)
+        {
+            g_saveState.store(saveState, std::memory_order_release);
+            g_loadState.store(loadState, std::memory_order_release);
+            g_freeState.store(freeState, std::memory_order_release);
+        }
         if (envFloat("PS2X_FRAME_INTERPOLATION", 0.0f) != 0.0f)
         {
             presenter = std::make_unique<FramePresenter>();

@@ -1,3 +1,4 @@
+#include "SaveState.h"
 #include "Common.h"
 #include "DMA.h"
 
@@ -232,5 +233,15 @@ namespace ps2_stubs
     void sceDmaWatch(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         TODO_NAMED("sceDmaWatch", rdram, ctx, runtime);
+    }
+
+    void serializeDmaStubState(ps2x::savestate::Archive &a)
+    {
+        {
+            std::lock_guard<std::mutex> lock(g_dmaEnvMutex);
+            a.raw(g_dmaCurrentEnv);
+        }
+        std::lock_guard<std::mutex> lock(g_dmaStubMutex);
+        a(g_dmaPendingPolls);
     }
 }

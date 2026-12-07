@@ -81,3 +81,9 @@ void ps2xPcsx2NoteMoviePicture(uint32_t width, uint32_t height);
 // 4:3 with bars at the sides for as long as this is true, so game code that reshapes its drawing for
 // widescreen should leave it alone meanwhile.
 bool ps2xPcsx2MoviePlaying();
+
+// Save states: PCSX2's GS state once everything sent so far is drawn (empty if the DLL can't), and
+// putting one back. ps2xPcsx2CanSaveState is false with a DLL from before save states.
+bool ps2xPcsx2CanSaveState();
+std::vector<uint8_t> ps2xPcsx2SaveState();
+bool ps2xPcsx2LoadState(const std::vector<uint8_t> &state);

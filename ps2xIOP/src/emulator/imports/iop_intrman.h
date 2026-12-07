@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ps2x/savestate.h"
+
 #include <cstdint>
 #include <map>
 
@@ -12,6 +14,8 @@ namespace ps2x::iop::detail
     class IopIntrman
     {
     public:
+        // Save states (see ps2x/savestate.h).
+        void serialize(ps2x::savestate::Archive &archive);
         explicit IopIntrman(IopMemory &memory) noexcept;
 
         void reset();

@@ -857,4 +857,31 @@ namespace ps2x::iop::detail
             m_sink(m_buffer.data(), m_buffer.size() / 2u);
         m_buffer.clear();
     }
+
+    void IopSpu2::serialize(ps2x::savestate::Archive &a, const uint8_t *iopRam, uint32_t iopRamSize)
+    {
+        a(m_ram);
+        for (Core &core : m_cores)
+        {
+            AutoDma &adma = core.adma;
+            bool hasRam = adma.ram != nullptr;
+            a(hasRam, adma.address, adma.bytes, adma.sample, adma.nextAddress, adma.nextBytes, adma.active, adma.done);
+            if (a.loading())
+            {
+                adma.ram = hasRam ? iopRam : nullptr;
+                adma.ramSize = hasRam ? iopRamSize : 0u;
+            }
+            for (Voice &voice : core.voices)
+            {
+                a.raw(voice);
+            }
+            a(core.regs, core.misc);
+            a.raw(core.masterL);
+            a.raw(core.masterR);
+            a(core.tsa, core.irqa, core.endx, core.active, core.reverbPos, core.reverbInL, core.reverbInR,
+              core.reverbOutL, core.reverbOutR, core.reverbPrevOutL, core.reverbPrevOutR, core.reverbOdd,
+              core.noiseWait, core.noise, core.noiseSign);
+        }
+        a(m_outputPos, m_irqInfo, m_interrupt, m_buffer);
+    }
 }

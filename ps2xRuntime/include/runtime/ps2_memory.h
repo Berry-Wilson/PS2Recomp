@@ -15,6 +15,7 @@
 #include <thread>
 
 #include "gs/ps2_gif_arbiter.h"
+#include "ps2x/savestate.h"
 #if defined(_MSC_VER)
 #include <intrin.h>
 #elif defined(USE_SSE2NEON)
@@ -383,6 +384,10 @@ public:
     uint8_t *getGSVRAM() { return m_gsVRAM; }
     const uint8_t *getGSVRAM() const { return m_gsVRAM; }
     bool hasSeenGifCopy() const { return m_seenGifCopy; }
+
+    // Save states: RAM, scratchpad, VU memory, GS VRAM and every DMA/VIF/GIF/timer register. Waits
+    // for the VIF1 worker to finish first; must run on the EE thread with no guest code running.
+    void serialize(ps2x::savestate::Archive &archive);
     // Main RAM (32MB)
     uint8_t *m_rdram;
 
@@ -441,6 +446,8 @@ public:
         uint32_t srcAddr = 0;
         uint32_t qwc = 0;
         std::vector<uint8_t> chainData;
+
+        void serialize(ps2x::savestate::Archive &a) { a(fromScratchpad, srcAddr, qwc, chainData); }
     };
     std::vector<PendingTransfer> m_pendingGifTransfers;
     std::vector<PendingTransfer> m_pendingVif0Transfers;
@@ -487,6 +494,8 @@ public:
         uint32_t start;
         uint32_t end;
         std::vector<bool> modified; // Bitmap of modified 4-byte blocks
+
+        void serialize(ps2x::savestate::Archive &a) { a(start, end, modified); }
     };
     std::vector<CodeRegion> m_codeRegions;
 

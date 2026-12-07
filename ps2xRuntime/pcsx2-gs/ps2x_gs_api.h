@@ -47,6 +47,9 @@ typedef void (*Ps2xGsSetSoftwareRenderingFn)(int software);
 typedef void (*Ps2xGsSetMoviePlayingFn)(int playing);
 typedef void (*Ps2xGsSetOsdFn)(int show);
 typedef void (*Ps2xGsSetSideCropFn)(int pixels);
+typedef void *(*Ps2xGsSaveStateFn)(unsigned *bytes);
+typedef int (*Ps2xGsLoadStateFn)(const void *data, unsigned bytes);
+typedef void (*Ps2xGsFreeStateFn)(void *data);
 
 // Returns 1 on success.
 // int ps2xgs_open(const Ps2xGsConfig *config);
@@ -77,6 +80,14 @@ typedef void (*Ps2xGsSetSideCropFn)(int pixels);
 // Hides this many pixels (of the game's own resolution) at each side of the picture, from the next
 // vsync on; what is left keeps its proportions, with black bars beside it. 0 shows it all again.
 // void ps2xgs_set_side_crop(int pixels);
+
+// Save states. ps2xgs_save_state waits until everything sent so far is drawn, then returns the GS's
+// state (local memory, registers, GIF paths) as PCSX2 saves it, in a buffer freed with
+// ps2xgs_free_state; null on failure. ps2xgs_load_state drops what was sent but not drawn yet and puts
+// a saved state back; returns 1 on success. Both block until the GS thread has done it.
+// void *ps2xgs_save_state(unsigned *bytes);
+// int ps2xgs_load_state(const void *data, unsigned bytes);
+// void ps2xgs_free_state(void *data);
 
 #ifdef __cplusplus
 }

@@ -409,9 +409,10 @@ namespace ps2x::input
 
     bool isReservedKey(int glfwKey)
     {
-        // F1 statistics, F3 speed counter, F5 internal resolution, F11 full screen, F12 screenshot.
+        // F1 statistics, F3 speed counter, F5 internal resolution, F6 to F8 save states, F9 and F10
+        // volume, F11 full screen, F12 screenshot.
         const int n = glfwKey - kKeyF1 + 1;
-        return n == 1 || n == 3 || n == 5 || n == 11 || n == 12;
+        return n == 1 || n == 3 || n >= 5;
     }
 
     std::string serialize(const Bindings &bindings)

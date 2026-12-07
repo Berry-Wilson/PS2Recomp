@@ -1,3 +1,4 @@
+#include "SaveState.h"
 #include "Common.h"
 #include "Pad.h"
 
@@ -60,6 +61,9 @@ namespace ps2_stubs
             uint8_t lastData[32]{};
             uint32_t readCount = 0u;
             uint32_t lastReadDataAddr = 0u;
+            // scePadSetActAlign: what each of the six bytes given to scePadSetActDirect drives,
+            // 0 the small motor, 1 the large one, 0xFF nothing.
+            uint8_t actAlign[6] = {0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu, 0xFFu};
         };
 
         std::mutex g_padOverrideMutex;
@@ -714,15 +718,45 @@ namespace ps2_stubs
 
     void scePadSetActAlign(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        (void)rdram;
         (void)runtime;
+        const uint8_t *align = getConstMemPtr(rdram, getRegU32(ctx, 6));
+        std::lock_guard<std::mutex> lock(g_padStateMutex);
+        PadPortState *portState = lookupPadPortStateLocked(static_cast<int>(getRegU32(ctx, 4)),
+                                                           static_cast<int>(getRegU32(ctx, 5)));
+        if (!portState || !portState->open || !align)
+        {
+            setReturnS32(ctx, 0);
+            return;
+        }
+        std::memcpy(portState->actAlign, align, sizeof(portState->actAlign));
         setReturnS32(ctx, 1);
     }
 
+    // The motors take the values at once and keep them until the next call.
     void scePadSetActDirect(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
-        (void)rdram;
-        (void)runtime;
+        const int port = static_cast<int>(getRegU32(ctx, 4));
+        const uint8_t *data = getConstMemPtr(rdram, getRegU32(ctx, 6));
+        bool smallMotor = false;
+        uint8_t largeMotor = 0u;
+        {
+            std::lock_guard<std::mutex> lock(g_padStateMutex);
+            const PadPortState *portState = lookupPadPortStateLocked(port, static_cast<int>(getRegU32(ctx, 5)));
+            if (!portState || !portState->open || !data)
+            {
+                setReturnS32(ctx, 0);
+                return;
+            }
+            for (int i = 0; i < 6; ++i)
+            {
+                if (portState->actAlign[i] == 0u)
+                    smallMotor = data[i] != 0u;
+                else if (portState->actAlign[i] == 1u)
+                    largeMotor = data[i];
+            }
+        }
+        if (runtime)
+            runtime->padBackend().setVibration(port, smallMotor, largeMotor);
         setReturnS32(ctx, 1);
     }
 
@@ -886,5 +920,14 @@ namespace ps2_stubs
         std::lock_guard<std::mutex> lock(g_padOverrideMutex);
         g_padOverrideEnabled = false;
         g_padOverrideState = PadInputState{};
+    }
+
+    void serializePadState(ps2x::savestate::Archive &a)
+    {
+        std::lock_guard<std::mutex> lock(g_padStateMutex);
+        for (PadPortState &port : g_padPorts)
+        {
+            a.raw(port);
+        }
     }
 }

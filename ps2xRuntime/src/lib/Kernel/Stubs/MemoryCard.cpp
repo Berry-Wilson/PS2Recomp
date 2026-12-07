@@ -1,3 +1,4 @@
+#include "SaveState.h"
 #include "Common.h"
 #include "MemoryCard.h"
 
@@ -1555,5 +1556,25 @@ namespace ps2_stubs
     void mcWriteStartSaveFile(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         setReturnS32(ctx, 1);
+    }
+
+    std::string memoryCardWhyNotSaveable()
+    {
+        std::lock_guard<std::mutex> lock(g_mcStateMutex);
+        if (!g_mcFiles.empty() || g_mcCommandPending)
+        {
+            return "the game is using the memory card";
+        }
+        return {};
+    }
+
+    void serializeMemoryCardState(ps2x::savestate::Archive &a)
+    {
+        std::lock_guard<std::mutex> lock(g_mcStateMutex);
+        a(g_mcNextFd, g_mcLastCmd, g_mcCommandPending, g_mcLastResult, g_cvMcFileCursor);
+        for (McPortState &port : g_mcPorts)
+        {
+            a(port.currentDir, port.formatted);
+        }
     }
 }

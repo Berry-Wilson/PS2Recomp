@@ -274,4 +274,9 @@ namespace ps2x::iop
         }
         return snapshot;
     }
+
+    void IopSubsystem::serialize(ps2x::savestate::Archive &archive)
+    {
+        m_impl->emulator.serialize(archive);
+    }
 }

@@ -4,6 +4,8 @@
 #include <array>
 #include <cstdint>
 
+#include "ps2x/savestate.h"
+
 class GS;
 class PS2Memory;
 
@@ -60,6 +62,28 @@ public:
                 uint32_t top = 0, uint32_t itop = 0, uint32_t maxCycles = 65536);
 
     VU1State &state() { return m_state; }
+
+    // Save states: registers and the pipelines a program stopped with (D/T break, or a halted XGKICK).
+    // Host pointers are left alone; they are set again when a program next runs.
+    void serialize(ps2x::savestate::Archive &a)
+    {
+        a.raw(m_state);
+        a.raw(m_flagPipeline);
+        a.raw(m_fdiv);
+        a.raw(m_efu);
+        a.raw(m_storePipeline);
+        a.raw(m_vfWritePipeline);
+        a.raw(m_viWritePipeline);
+        a.raw(m_accWritePipeline);
+        a.raw(m_xgkick);
+        a(m_vfReady, m_viReady, m_accReady, m_vfLatestWrite, m_viLatestWrite, m_accLatestWrite, m_cycle,
+          m_nextWriteSequence, m_efuResourceReady, m_workingClip, m_currentUpperInstruction, m_viBranchBackupValue,
+          m_viBranchBackupReg, m_viBranchBackupValid, m_stopRequested, m_pendingHaltD, m_pendingHaltT);
+        if (a.loading())
+        {
+            m_decodedCodeCacheValid = false;
+        }
+    }
     const VU1State &state() const { return m_state; }
 
     // When set, finished XGKICK packets go to the sink instead of the GIF.

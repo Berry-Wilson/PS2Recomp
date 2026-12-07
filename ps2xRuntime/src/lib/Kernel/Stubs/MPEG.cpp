@@ -1,3 +1,4 @@
+#include "SaveState.h"
 #include "Common.h"
 #include "MPEG.h"
 #include "runtime/ee_scheduler.h"
@@ -2761,5 +2762,70 @@ namespace ps2_stubs
         std::lock_guard<std::mutex> lock(g_mpeg_stub_mutex);
         getPlaybackState(mpegAddr).imageBufferAddr = imageBufferAddr;
         setReturnS32(ctx, 0);
+    }
+
+    std::string mpegWhyNotSaveable()
+    {
+        std::lock_guard<std::mutex> lock(g_mpeg_stub_mutex);
+        if (!g_mpeg_audio_queue.packets.empty() || g_mpeg_audio_queue.inFlight)
+        {
+            return "a movie is playing";
+        }
+        // A movie that has ended leaves its MPEG object behind (the game never deletes it); only its
+        // decoder is not plain data, and the next movie starts a new one anyway.
+        for (const auto &[addr, playback] : g_mpeg_stub_state.playbackByMpeg)
+        {
+            if (playback.decoder && !playback.streamEnded && !playback.videoDrained && !playback.decoderFailed)
+            {
+                return "a movie is playing";
+            }
+        }
+        return {};
+    }
+
+    void serializeMpegState(ps2x::savestate::Archive &a)
+    {
+        std::lock_guard<std::mutex> lock(g_mpeg_stub_mutex);
+        MpegStubState &state = g_mpeg_stub_state;
+        if (a.loading())
+        {
+            resetMpegStubStateUnlocked();
+        }
+        a(state.initialized, state.nextCallbackHandle, state.cdStreamGeneration, state.cdStreamBytesProduced,
+          state.cdStreamBytesDemuxed, state.cdStreamEofPending, state.currentCdStreamEofSeen, state.callbacksByMpeg);
+        uint64_t count = state.playbackByMpeg.size();
+        a(count);
+        std::vector<uint32_t> keys;
+        if (a.saving())
+        {
+            for (const auto &entry : state.playbackByMpeg)
+                keys.push_back(entry.first);
+            std::sort(keys.begin(), keys.end());
+        }
+        else
+        {
+            keys.resize(static_cast<size_t>(count));
+        }
+        for (uint32_t &key : keys)
+        {
+            a(key);
+            MpegPlaybackState &p = state.playbackByMpeg[key];
+            a(p.picturesServed, p.width, p.height, p.decodeMode, p.imageBufferAddr, p.sawInput, p.sawSequenceEnd,
+              p.videoDrained, p.streamEnded, p.decoderFailed, p.audioSubstreamType, p.cdStreamGeneration,
+              p.waitingForVideoSequenceHeader, p.videoSequenceSyncBuffer, p.pssBuffer, p.pssGuestAddrs,
+              p.frameRateCode, p.frameRateExtensionN, p.frameRateExtensionD, p.hasFrameRateExtension,
+              p.videoTimingScanBuffer, p.pictureIntervalQ32, p.nextPictureTickQ32, p.presentationEndTickQ32,
+              p.firstPresentedPts90k, p.ptsPresentationBaseTickQ32);
+            uint64_t frames = p.decodedFrames.size();
+            a(frames);
+            if (a.loading())
+                p.decodedFrames.resize(static_cast<size_t>(frames));
+            for (MpegDecodedFrame &frame : p.decodedFrames)
+                a(frame.width, frame.height, frame.repeatPict, frame.pts90k, frame.rgba);
+            if (a.loading())
+                p.decoder.reset(); // made again when the next movie's first picture comes
+        }
+        a(g_mpeg_audio_queue.generation, g_mpeg_audio_queue.buffer, g_mpeg_audio_queue.bufferSize,
+          g_mpeg_audio_queue.callbackData);
     }
 }

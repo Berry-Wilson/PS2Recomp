@@ -717,6 +717,57 @@ namespace ps2x::iop::detail
             return true;
         }
 
+        // Only between runs (the EE thread calls in; nothing of the IOP is running then).
+        void serialize(ps2x::savestate::Archive &a)
+        {
+            if (callDepth != 0u || activeCpu != nullptr || servicingDmaInterrupts || servicingGuestCallbacks)
+                throw ps2x::savestate::Error("the IOP is in the middle of running");
+            a.section("IOP.MEM", [&] { memory.serialize(a); });
+            a.section("IOP.KERNEL", [&] { kernel.serialize(a); });
+            a.section("IOP.CDVD", [&] { cdvd.serialize(a); });
+            a.section("IOP.RPC", [&] { rpc.serialize(a); });
+            a.section("IOP.INTR", [&] { intrman.serialize(a); });
+            a.section("IOP.TIMR", [&] { timrman.serialize(a); });
+            a.section("IOP.IOMAN", [&] { ioman.serialize(a); });
+            a.section("IOP.IMPORTS", [&] { imports.serialize(a); });
+            a.section("IOP.EMU", [&] {
+                uint64_t count = modules.size();
+                a(count);
+                if (a.loading())
+                    modules.clear();
+                auto it = modules.begin();
+                for (uint64_t i = 0; i < count; ++i)
+                {
+                    int id = a.saving() ? it->first : 0;
+                    a(id);
+                    Module &module = a.saving() ? (it++)->second : modules[id];
+                    a(module.id, module.path, module.name, module.base, module.size, module.entry, module.gp,
+                      module.resident);
+                }
+                a(spuCycle, pendingDmaInterrupts);
+                count = pendingGuestCallbacks.size();
+                a(count);
+                std::vector<std::pair<uint64_t, ScheduledGuestCallback>> callbacks(pendingGuestCallbacks.begin(),
+                                                                                    pendingGuestCallbacks.end());
+                if (a.loading())
+                    callbacks.resize(static_cast<size_t>(count));
+                for (auto &[cycle, callback] : callbacks)
+                    a(cycle, callback.function, callback.gp, callback.argument);
+                if (a.loading())
+                {
+                    pendingGuestCallbacks.clear();
+                    for (const auto &entry : callbacks)
+                        pendingGuestCallbacks.insert(entry);
+                }
+                a(nextModuleId, moduleCursor, totalCycles, totalInstructions, eeCycleCarry, stateEpoch, idleEpoch,
+                  idleUntil);
+                a(secrMcCommandHandler.function, secrMcCommandHandler.gp, secrMcDevIdHandler.function,
+                  secrMcDevIdHandler.gp, checkKelfPathCallback.function, checkKelfPathCallback.gp);
+                if (a.loading())
+                    ++stateEpoch; // whatever the IOP worked out about being idle is from before
+            });
+        }
+
         IopHost &host;
         IopMemory memory;
         IopSysmem sysmem;
@@ -884,4 +935,8 @@ namespace ps2x::iop::detail
         return static_cast<uint32_t>(m_impl->rpc.serverCount());
     }
 
+    void IopEmulator::serialize(ps2x::savestate::Archive &archive)
+    {
+        m_impl->serialize(archive);
+    }
 }

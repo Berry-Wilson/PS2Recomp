@@ -1,3 +1,4 @@
+#include "SaveState.h"
 #include "Common.h"
 #include "SIF.h"
 #include "../Syscalls/RPC.h"
@@ -843,5 +844,35 @@ namespace ps2_stubs
     void sceSifWriteBackDCache(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         setReturnS32(ctx, 0);
+    }
+
+    void serializeSifState(ps2x::savestate::Archive &a)
+    {
+        {
+            std::lock_guard<std::mutex> lock(g_sifDmaTransferMutex);
+            a(g_nextSifDmaTransferId);
+        }
+        std::lock_guard<std::mutex> lock(g_sifCmdStateMutex);
+        a(g_sifRegs, g_sifSregs, g_sifCmdBuffer, g_sifSysCmdBuffer, g_sifCmdInitialized);
+        uint64_t count = g_sifCmdHandlers.size();
+        a(count);
+        std::vector<uint32_t> keys;
+        if (a.saving())
+        {
+            for (const auto &entry : g_sifCmdHandlers)
+                keys.push_back(entry.first);
+            std::sort(keys.begin(), keys.end());
+        }
+        else
+        {
+            g_sifCmdHandlers.clear();
+            keys.resize(static_cast<size_t>(count));
+        }
+        for (uint32_t &key : keys)
+        {
+            a(key);
+            SifCmdHandler &handler = g_sifCmdHandlers[key];
+            a(handler.function, handler.argument);
+        }
     }
 }

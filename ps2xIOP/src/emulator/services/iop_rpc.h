@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ps2x/savestate.h"
+
 #include "ps2x/iop/iop_types.h"
 
 #include <cstddef>
@@ -43,6 +45,8 @@ namespace ps2x::iop::detail
     class IopRpcBridge
     {
     public:
+        // Save states (see ps2x/savestate.h).
+        void serialize(ps2x::savestate::Archive &archive);
         IopRpcBridge(IopHost &host, IopMemory &memory, IopKernel &kernel) noexcept;
 
         void reset();

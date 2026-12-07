@@ -22,6 +22,7 @@
 #include <memory>
 #include <unordered_map>
 #include <unordered_set>
+#include <thread>
 
 #include "ps2_log.h"
 #include "runtime/ps2_address.h"
@@ -391,6 +392,11 @@ public:
     void requestStop();
     bool isStopRequested() const;
 
+    // Save states (ps2_savestate.cpp). From any thread: the save or load happens on the EE thread the
+    // next time the game is between frames, and an on-screen notice says how it went. Slots 1 to 9.
+    void requestSaveState(int slot);
+    void requestLoadState(int slot);
+
     EeScheduler &eeScheduler();
     const EeScheduler &eeScheduler() const;
     void postEeEvent(EeEvent event);
@@ -489,6 +495,15 @@ private:
     friend class EeScheduler;
 
 private:
+    // Save states (ps2_savestate.cpp).
+    bool onSaveStateSafePoint();
+    void serializeMachine(ps2x::savestate::Archive &archive);
+    std::string whyNotSaveable();
+    std::atomic<int> m_saveStateAction{0}; // 0 none, 1 save, 2 load
+    std::atomic<int> m_saveStateSlot{0};
+    std::atomic<int64_t> m_saveStateGiveUpNs{0};
+    std::thread m_saveStateWriter;
+
     PS2Memory m_memory;
     GifArbiter m_gifArbiter;
     GS m_gs;

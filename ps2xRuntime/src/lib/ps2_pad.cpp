@@ -1,5 +1,6 @@
 #include "runtime/ps2_pad.h"
 #include "runtime/input_bindings.h"
+#include "runtime/notice.h"
 #include "runtime/ps2_guest_clock.h"
 #include "ps2_host_backend.h"
 #include <cmath>
@@ -241,6 +242,14 @@ namespace
     }
 }
 
+void PSPadBackend::serialize(ps2x::savestate::Archive &a)
+{
+    InputLog &log = inputLog();
+    a(log.reads);
+    if (a.loading())
+        log.replayPos = 0; // found again from the read count at the next read
+}
+
 bool PSPadBackend::readState(int port, int /*slot*/, uint8_t *data, size_t size)
 {
     if (!data || size < 32)
@@ -257,6 +266,7 @@ bool PSPadBackend::readState(int port, int /*slot*/, uint8_t *data, size_t size)
     // slot 0 cannot shut out the others.
     constexpr int kMaxGamepads = 4;
     static bool s_padConnected[kMaxGamepads] = {};
+    static bool s_firstRead = true; // pads there at the start (found in the first seconds) get no notice
     std::vector<ps2x::input::GamepadState> gamepads;
     for (int pad = 0; pad < kMaxGamepads; ++pad)
     {
@@ -264,10 +274,19 @@ bool PSPadBackend::readState(int port, int /*slot*/, uint8_t *data, size_t size)
         if (available != s_padConnected[pad])
         {
             s_padConnected[pad] = available;
+            // Pads can come and go while the game runs; the player sees it happen.
             if (available)
+            {
                 std::fprintf(stderr, "[pad] gamepad %d connected: %s\n", pad, hostinput::GetGamepadName(pad));
+                const std::string name = hostinput::GetGamepadName(pad);
+                if (!s_firstRead && hostinput::GetTime() > 5.0)
+                    ps2x::notice::show("Controller connected: " + (name.empty() ? std::string("gamepad") : name));
+            }
             else
+            {
                 std::fprintf(stderr, "[pad] gamepad %d disconnected\n", pad);
+                ps2x::notice::show("Controller disconnected");
+            }
         }
         if (!available)
             continue;
@@ -278,6 +297,7 @@ bool PSPadBackend::readState(int port, int /*slot*/, uint8_t *data, size_t size)
             state.axes[a] = hostinput::GetGamepadAxisMovement(pad, a); // same order as GAMEPAD_AXIS_*
         gamepads.push_back(state);
     }
+    s_firstRead = false;
 
     const ps2x::input::PadState pad = ps2x::input::evaluate(
         controls(), [](int key) { return hostinput::IsKeyDown(key); }, gamepads);
@@ -306,4 +326,17 @@ bool PSPadBackend::readState(int port, int /*slot*/, uint8_t *data, size_t size)
     if (port == 0)
         inputLog().apply(data);
     return true;
+}
+
+void PSPadBackend::setVibration(int port, bool smallMotor, uint8_t largeMotor)
+{
+    if (port != 0)
+        return;
+    // The large motor is the slow, heavy one. Below about 0x40 it doesn't turn at all: games may
+    // leave it there between rumbles (Drakengard keeps it at 0x2F all the time), which a host pad
+    // would play as a constant hum. The small one is a light buzz, so it goes to the fast motor at a
+    // strength that feels like the DualShock 2's.
+    constexpr uint8_t kLargeMotorStart = 0x40;
+    const float large = largeMotor >= kLargeMotorStart ? static_cast<float>(largeMotor) / 255.0f : 0.0f;
+    hostinput::setRumble(large, smallMotor ? 0.75f : 0.0f);
 }

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "ps2x/savestate.h"
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -17,6 +19,8 @@ namespace ps2x::iop::detail
     class IopSpu2
     {
     public:
+        // Save states. iopRam is the IOP RAM an AutoDMA reads from (pointers aren't saved).
+        void serialize(ps2x::savestate::Archive &archive, const uint8_t *iopRam, uint32_t iopRamSize);
         static constexpr uint32_t kCyclesPerSample = 768u;
         static constexpr uint32_t kRamWords = 0x100000u;
         static constexpr uint32_t kRegisterBase = 0x1F900000u;

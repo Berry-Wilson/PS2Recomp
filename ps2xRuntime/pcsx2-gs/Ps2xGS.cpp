@@ -39,6 +39,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -67,6 +68,7 @@ namespace
 		u32 field = 0;
 		bool vsync = false;
 		bool quit = false;
+		std::function<void()> job; // runs on the GS thread after the records (save states)
 	};
 
 	// Sender side, under s_in_lock.
@@ -337,6 +339,8 @@ namespace
 				}
 				p += padded;
 			}
+			if (f->job)
+				f->job();
 			if (f->vsync)
 			{
 				std::memcpy(s_regs, f->regs, sizeof(s_regs));
@@ -407,6 +411,39 @@ namespace
 			s_queue.push_back(std::move(f));
 		}
 		s_q_data.notify_one();
+	}
+
+	// Runs job on the GS thread once everything sent before it has been drawn, and waits for it. A job
+	// is never dropped, unlike a frame the GS can't keep up with.
+	void RunOnGsThread(std::function<void()> job, bool discardUnsent)
+	{
+		auto f = std::make_unique<Frame>();
+		std::mutex done_lock;
+		std::condition_variable done_cv;
+		bool done = false;
+		f->job = [&] {
+			job();
+			std::lock_guard<std::mutex> lk(done_lock);
+			done = true;
+			done_cv.notify_all();
+		};
+		{
+			std::lock_guard<std::mutex> in(s_in_lock);
+			if (!s_open)
+				return;
+			if (discardUnsent)
+				s_cur.clear();
+			else
+				f->data.swap(s_cur);
+		}
+		{
+			std::unique_lock<std::mutex> lk(s_q_lock);
+			s_q_space.wait(lk, [] { return s_queue.size() < 3; });
+			s_queue.push_back(std::move(f));
+		}
+		s_q_data.notify_one();
+		std::unique_lock<std::mutex> lk(done_lock);
+		done_cv.wait(lk, [&] { return done; });
 	}
 
 	// An integer environment variable in [lo, hi]; false when unset or out of range.
@@ -718,6 +755,49 @@ PS2XGS_API void ps2xgs_snapshot(const char *path)
 	std::lock_guard<std::mutex> in(s_in_lock);
 	if (s_open && path)
 		AppendRecord(REC_SNAP, path, static_cast<u32>(std::strlen(path) + 1));
+}
+
+PS2XGS_API void *ps2xgs_save_state(unsigned *bytes)
+{
+	u8 *result = nullptr;
+	int size = 0;
+	RunOnGsThread([&] {
+		freezeData fd = {0, nullptr};
+		if (GSfreeze(FreezeAction::Size, &fd) != 0 || fd.size <= 0)
+			return;
+		result = static_cast<u8 *>(std::malloc(static_cast<size_t>(fd.size)));
+		if (!result)
+			return;
+		fd.data = result;
+		if (GSfreeze(FreezeAction::Save, &fd) != 0)
+		{
+			std::free(result);
+			result = nullptr;
+			return;
+		}
+		size = fd.size;
+	}, false);
+	if (bytes)
+		*bytes = result ? static_cast<unsigned>(size) : 0u;
+	return result;
+}
+
+PS2XGS_API int ps2xgs_load_state(const void *data, unsigned bytes)
+{
+	if (!data || bytes == 0)
+		return 0;
+	int ok = 0;
+	// What was sent but not yet drawn belongs to the picture being replaced.
+	RunOnGsThread([&] {
+		freezeData fd = {static_cast<int>(bytes), static_cast<u8 *>(const_cast<void *>(data))};
+		ok = GSfreeze(FreezeAction::Load, &fd) == 0 ? 1 : 0;
+	}, true);
+	return ok;
+}
+
+PS2XGS_API void ps2xgs_free_state(void *data)
+{
+	std::free(data);
 }
 
 PS2XGS_API void ps2xgs_close()

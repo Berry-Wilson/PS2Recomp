@@ -2914,3 +2914,61 @@ void PS2Memory::clearModifiedFlag(uint32_t address, uint32_t size)
         }
     }
 }
+
+void PS2Memory::serialize(ps2x::savestate::Archive &a)
+{
+    waitVif1Idle("save state");
+    a.bytes(m_rdram, PS2_RAM_SIZE);
+    a.bytes(m_scratchpad, PS2_SCRATCHPAD_SIZE);
+    a.bytes(m_gsVRAM, PS2_GS_VRAM_SIZE);
+    a.bytes(m_vu0Code, PS2_VU0_CODE_SIZE);
+    a.bytes(m_vu0Data, PS2_VU0_DATA_SIZE);
+    a.bytes(m_vu1Code, PS2_VU1_CODE_SIZE);
+    a.bytes(m_vu1Data, PS2_VU1_DATA_SIZE);
+
+    // The GS registers hold two atomics, so they go field by field.
+    uint64_t csr = gs_regs.csr.load(std::memory_order_acquire);
+    uint64_t vsyncTick = gs_regs.vsyncTick.load(std::memory_order_acquire);
+    a(gs_regs.pmode, gs_regs.smode1, gs_regs.smode2, gs_regs.srfsh, gs_regs.synch1, gs_regs.synch2,
+      gs_regs.syncv, gs_regs.dispfb1, gs_regs.display1, gs_regs.dispfb2, gs_regs.display2, gs_regs.extbuf,
+      gs_regs.extdata, gs_regs.extwrite, gs_regs.bgcolor, csr, vsyncTick, gs_regs.imr, gs_regs.busdir,
+      gs_regs.siglblid);
+    if (a.loading())
+    {
+        gs_regs.csr.store(csr, std::memory_order_release);
+        gs_regs.vsyncTick.store(vsyncTick, std::memory_order_release);
+    }
+
+    a(m_seenGifCopy, m_ioRegisters, vif0_regs, vif1_regs, dma_regs);
+    uint64_t tlbCount = m_tlbEntries.size();
+    a(tlbCount);
+    if (a.loading())
+    {
+        m_tlbEntries.resize(static_cast<size_t>(tlbCount));
+    }
+    for (TLBEntry &entry : m_tlbEntries)
+    {
+        a(entry.vpn, entry.pfn, entry.mask, entry.valid);
+    }
+    a(m_path3Masked, m_vif1PendingPath2ImageQwc, m_vif1PendingPath2DirectHl, m_path3MaskedFifo,
+      m_pendingGifTransfers, m_pendingVif0Transfers, m_pendingVif1Transfers, m_vif1ScanCycle,
+      m_vif1ScanPendingImageQwc);
+    bool path3MaskEverUsed = m_path3MaskEverUsed.load(std::memory_order_relaxed);
+    a(path3MaskEverUsed);
+    for (EeTimer &timer : m_eeTimers)
+    {
+        a(timer.count, timer.mode, timer.compare, timer.hold, timer.clockRemainder);
+    }
+    a(m_eeTimerPendingCycles, m_eeTimerBudget, m_gifFqcSet, m_codeRegions);
+    {
+        std::lock_guard lock(m_completedDmacMutex);
+        a(m_completedDmacCauses);
+    }
+    if (a.loading())
+    {
+        m_path3MaskEverUsed.store(path3MaskEverUsed, std::memory_order_relaxed);
+        // VU programs were replaced: anything decoded from the old code is stale.
+        markVU0CodeModified();
+        markVU1CodeModified();
+    }
+}

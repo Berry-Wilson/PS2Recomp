@@ -2,7 +2,7 @@
 
 // Keyboard and gamepad state for the guest pad code, using raylib's key, button and axis numbers.
 // With the PCSX2 renderer the game window is a plain GLFW window (HostDisplay), so raylib never opens
-// a window and this state comes from GLFW instead. The main thread polls; the game thread reads.
+// a window: keys come from GLFW and gamepads from SDL3. The main thread polls; the game thread reads.
 
 #if defined(PS2X_HAS_HOST_DISPLAY)
 
@@ -12,7 +12,10 @@ namespace hostinput
 {
     void attach(GLFWwindow *window); // installs the key callback; call before ImGui's GLFW backend
     void detach();
-    void pollGamepads();
+    void pollGamepads(); // also picks up pads plugged in or out since the last call
+    // Rumble for every connected pad, 0 to 1 per motor (low: the big, slow one); any thread. It stays
+    // on until changed; PS2X_RUMBLE (0-100, default 100) scales it.
+    void setRumble(float low, float high);
 
     bool IsWindowReady();
     bool IsKeyDown(int key);
@@ -36,6 +39,7 @@ namespace hostinput
     inline bool IsGamepadButtonDown(int gamepad, int button) { return ::IsGamepadButtonDown(gamepad, button); }
     inline float GetGamepadAxisMovement(int gamepad, int axis) { return ::GetGamepadAxisMovement(gamepad, axis); }
     inline double GetTime() { return ::GetTime(); }
+    inline void setRumble(float, float) {}
 }
 
 #endif
