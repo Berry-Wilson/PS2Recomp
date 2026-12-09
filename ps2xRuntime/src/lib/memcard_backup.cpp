@@ -99,8 +99,8 @@ namespace
             m_card = card;
             m_folder = card.parent_path() / (card.filename().string() + "-backups");
             m_interval = std::chrono::minutes(std::max(0, envInt("PS2X_MEMCARD_BACKUP_MINUTES", 15)));
-            m_keep = std::max(1, envInt("PS2X_MEMCARD_BACKUPS", 3));
-            if (m_interval.count() == 0 || m_thread.joinable())
+            m_keep = std::max(0, envInt("PS2X_MEMCARD_BACKUPS", 3));
+            if (m_interval.count() == 0 || m_keep == 0 || m_thread.joinable())
                 return;
             m_thread = std::thread([this] { run(); });
         }
@@ -187,7 +187,7 @@ namespace
         fs::path m_card;
         fs::path m_folder;
         std::chrono::minutes m_interval{15};
-        int m_keep = 10;
+        int m_keep = 3;
         std::thread m_thread;
         std::mutex m_mutex;
         std::condition_variable m_wake;
