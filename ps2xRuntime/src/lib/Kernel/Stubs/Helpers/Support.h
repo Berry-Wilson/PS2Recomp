@@ -29,6 +29,30 @@ namespace
     uint32_t g_cdStreamingEndLbn = 0xFFFFFFFFu;
     bool g_cdInitialized = false;
 
+    // A disc file read through an overlay (tools/languages.py writes them): the file as the game sees
+    // it is a list of extents, each from the disc file, from the overlay's own data, or zeros.
+    struct CdOverlayExtent
+    {
+        uint64_t offset = 0;
+        uint64_t length = 0;
+        uint32_t kind = 0; // 0 = the disc file, 1 = the overlay file, 2 = zeros
+        uint64_t source = 0;
+    };
+
+    struct CdOverlay
+    {
+        std::filesystem::path path;
+        uint64_t virtualSize = 0;
+        std::vector<CdOverlayExtent> extents;
+        std::mutex mutex;
+        std::ifstream file;
+    };
+
+    std::unordered_map<std::string, std::unique_ptr<CdOverlay>> g_cdOverlays;
+    std::mutex g_cdOverlaysMutex;
+
+    const CdOverlay *loadCdOverlay(const std::filesystem::path &path, uint64_t diskSize);
+
     std::string toLowerAscii(std::string value)
     {
         std::transform(value.begin(), value.end(), value.begin(),
@@ -379,12 +403,14 @@ namespace
             }
         }
 
-        const uint64_t sizeBytes = std::filesystem::file_size(path, ec);
+        uint64_t sizeBytes = std::filesystem::file_size(path, ec);
         if (ec)
         {
             g_lastCdError = -1;
             return false;
         }
+        if (const CdOverlay *overlay = loadCdOverlay(path, sizeBytes))
+            sizeBytes = overlay->virtualSize;
 
         CdFileEntry entry;
         entry.hostPath = path;
@@ -399,7 +425,117 @@ namespace
         return true;
     }
 
+    // PS2X_LANGUAGE=<name>: a disc file is read through languages/<name>/<file>.ovl in the game's
+    // folder when that exists. An overlay made from a different copy of the file is ignored.
+    const CdOverlay *loadCdOverlay(const std::filesystem::path &path, uint64_t diskSize)
+    {
+        const std::string key = path.string();
+        std::lock_guard<std::mutex> lock(g_cdOverlaysMutex);
+        if (auto it = g_cdOverlays.find(key); it != g_cdOverlays.end())
+            return it->second.get();
+        g_cdOverlays[key] = nullptr;
+
+        const char *language = std::getenv("PS2X_LANGUAGE");
+        if (!language || !language[0])
+            return nullptr;
+        const std::filesystem::path overlayPath =
+            getCdRootPath() / "languages" / language / (path.filename().string() + ".ovl");
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(overlayPath, ec))
+            return nullptr;
+
+        auto overlay = std::make_unique<CdOverlay>();
+        overlay->path = overlayPath;
+        overlay->file.open(overlayPath, std::ios::binary);
+        char magic[8] = {};
+        uint64_t baseSize = 0;
+        uint32_t count = 0;
+        overlay->file.read(magic, sizeof(magic));
+        overlay->file.read(reinterpret_cast<char *>(&baseSize), sizeof(baseSize));
+        overlay->file.read(reinterpret_cast<char *>(&overlay->virtualSize), sizeof(overlay->virtualSize));
+        overlay->file.read(reinterpret_cast<char *>(&count), sizeof(count));
+        if (!overlay->file || std::memcmp(magic, "PS2XOVL1", 8) != 0 || baseSize != diskSize || count == 0)
+        {
+            std::cerr << "[cd] ignoring " << overlayPath.string() << ": not an overlay of this "
+                      << path.filename().string() << std::endl;
+            return nullptr;
+        }
+        overlay->extents.resize(count);
+        for (CdOverlayExtent &extent : overlay->extents)
+        {
+            // offset, length, source: u64; kind: u32; then 4 bytes of padding.
+            uint32_t pad = 0;
+            overlay->file.read(reinterpret_cast<char *>(&extent.offset), 8);
+            overlay->file.read(reinterpret_cast<char *>(&extent.length), 8);
+            overlay->file.read(reinterpret_cast<char *>(&extent.source), 8);
+            overlay->file.read(reinterpret_cast<char *>(&extent.kind), 4);
+            overlay->file.read(reinterpret_cast<char *>(&pad), 4);
+        }
+        if (!overlay->file)
+            return nullptr;
+        std::cout << "[cd] " << path.filename().string() << " in language " << language << std::endl;
+        return (g_cdOverlays[key] = std::move(overlay)).get();
+    }
+
+    bool readHostRangeDirect(const std::filesystem::path &path, uint64_t offsetBytes, uint8_t *dst, size_t byteCount);
+
     bool readHostRange(const std::filesystem::path &path, uint64_t offsetBytes, uint8_t *dst, size_t byteCount)
+    {
+        CdOverlay *found = nullptr;
+        {
+            std::lock_guard<std::mutex> lock(g_cdOverlaysMutex);
+            if (auto it = g_cdOverlays.find(path.string()); it != g_cdOverlays.end())
+                found = it->second.get();
+        }
+        if (!found)
+            return readHostRangeDirect(path, offsetBytes, dst, byteCount);
+
+        CdOverlay &overlay = *found;
+        const auto &extents = overlay.extents;
+        auto it = std::upper_bound(extents.begin(), extents.end(), offsetBytes,
+                                   [](uint64_t offset, const CdOverlayExtent &extent) { return offset < extent.offset; });
+        if (it != extents.begin())
+            --it;
+        while (byteCount > 0)
+        {
+            if (it == extents.end() || offsetBytes >= it->offset + it->length)
+            {
+                std::memset(dst, 0, byteCount);
+                break;
+            }
+            const uint64_t within = offsetBytes - it->offset;
+            const size_t take = static_cast<size_t>(std::min<uint64_t>(byteCount, it->length - within));
+            if (it->kind == 0)
+            {
+                if (!readHostRangeDirect(path, it->source + within, dst, take))
+                    return false;
+            }
+            else if (it->kind == 1)
+            {
+                std::lock_guard<std::mutex> lock(overlay.mutex);
+                overlay.file.clear();
+                overlay.file.seekg(static_cast<std::streamoff>(it->source + within));
+                overlay.file.read(reinterpret_cast<char *>(dst), static_cast<std::streamsize>(take));
+                if (!overlay.file)
+                {
+                    g_lastCdError = -1;
+                    return false;
+                }
+            }
+            else
+            {
+                std::memset(dst, 0, take);
+            }
+            dst += take;
+            offsetBytes += take;
+            byteCount -= take;
+            ++it;
+        }
+        g_lastCdError = 0;
+        return true;
+    }
+
+    bool readHostRangeDirect(const std::filesystem::path &path, uint64_t offsetBytes, uint8_t *dst, size_t byteCount)
     {
         if (!dst)
         {
