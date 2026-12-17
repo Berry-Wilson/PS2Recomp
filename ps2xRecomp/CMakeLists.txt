@@ -99,6 +99,8 @@ PUBLIC
 
 PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/../ps2xRuntime/include
+    # runtime/ps2_memory.h includes ps2x/savestate.h, which lives with the IOP headers.
+    ${CMAKE_CURRENT_SOURCE_DIR}/../ps2xIOP/include
 )
 
 target_link_libraries(ps2_recomp_lib
