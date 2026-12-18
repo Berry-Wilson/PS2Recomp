@@ -2,6 +2,7 @@
 #include "runtime/input_bindings.h"
 #include "runtime/notice.h"
 #include "runtime/ps2_guest_clock.h"
+#include "runtime/speed_up.h"
 #include "ps2_host_backend.h"
 #include <cmath>
 #include <cstring>
@@ -78,6 +79,18 @@ namespace
         GAMEPAD_BUTTON_LEFT_FACE_DOWN,   // DpadDown
         GAMEPAD_BUTTON_LEFT_FACE_LEFT,   // DpadLeft
     };
+
+    ps2x::input::GamepadState readGamepad(int pad)
+    {
+        ps2x::input::GamepadState state;
+        for (int b = 0; b < ps2x::input::kGamepadButtonCount; ++b)
+            state.buttons[b] = hostinput::IsGamepadButtonDown(pad, kRaylibButtonFor[b]);
+        for (int a = 0; a < ps2x::input::kGamepadAxisCount; ++a)
+            state.axes[a] = hostinput::GetGamepadAxisMovement(pad, a); // same order as GAMEPAD_AXIS_*
+        return state;
+    }
+
+    constexpr int kMaxGamepads = 4;
 
     // Scripted input for headless testing.
     // PS2X_AUTOPAD="startSec:durSec:hexMask[;startSec:durSec:hexMask...]"
@@ -264,7 +277,6 @@ bool PSPadBackend::readState(int port, int /*slot*/, uint8_t *data, size_t size)
 
     // Every connected gamepad and the keyboard count together, so an idle or wrongly mapped pad in
     // slot 0 cannot shut out the others.
-    constexpr int kMaxGamepads = 4;
     static bool s_padConnected[kMaxGamepads] = {};
     static bool s_firstRead = true; // pads there at the start (found in the first seconds) get no notice
     std::vector<ps2x::input::GamepadState> gamepads;
@@ -290,12 +302,7 @@ bool PSPadBackend::readState(int port, int /*slot*/, uint8_t *data, size_t size)
         }
         if (!available)
             continue;
-        ps2x::input::GamepadState state;
-        for (int b = 0; b < ps2x::input::kGamepadButtonCount; ++b)
-            state.buttons[b] = hostinput::IsGamepadButtonDown(pad, kRaylibButtonFor[b]);
-        for (int a = 0; a < ps2x::input::kGamepadAxisCount; ++a)
-            state.axes[a] = hostinput::GetGamepadAxisMovement(pad, a); // same order as GAMEPAD_AXIS_*
-        gamepads.push_back(state);
+        gamepads.push_back(readGamepad(pad));
     }
     s_firstRead = false;
 
@@ -339,4 +346,35 @@ void PSPadBackend::setVibration(int port, bool smallMotor, uint8_t largeMotor)
     constexpr uint8_t kLargeMotorStart = 0x40;
     const float large = largeMotor >= kLargeMotorStart ? static_cast<float>(largeMotor) / 255.0f : 0.0f;
     hostinput::setRumble(large, smallMotor ? 0.75f : 0.0f);
+}
+
+namespace ps2x::speed_up
+{
+    bool held()
+    {
+        std::vector<ps2x::input::GamepadState> gamepads;
+        for (int pad = 0; pad < kMaxGamepads; ++pad)
+        {
+            if (hostinput::IsGamepadAvailable(pad))
+                gamepads.push_back(readGamepad(pad));
+        }
+        return ps2x::input::evaluate(controls(), [](int key) { return hostinput::IsKeyDown(key); }, gamepads)
+            .isPressed(ps2x::input::Action::SpeedUp);
+    }
+
+    int factor()
+    {
+        static const int s_factor = []
+        {
+            const char *env = std::getenv("PS2X_SPEED_UP");
+            if (!env || !*env)
+                return 2;
+            const int value = std::atoi(env);
+            if (value == 0 || (value >= 2 && value <= 4))
+                return value;
+            std::fprintf(stderr, "[pad] PS2X_SPEED_UP=%s: use 2, 3, 4 or 0 (no limit); using 2\n", env);
+            return 2;
+        }();
+        return s_factor;
+    }
 }

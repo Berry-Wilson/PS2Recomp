@@ -18,7 +18,8 @@
 
 namespace ps2x::input
 {
-    // Everything that can be bound: each PS2 button, then the four directions of each stick.
+    // Everything that can be bound: each PS2 button, the four directions of each stick, then what the
+    // runtime does itself (not sent to the game's pad).
     enum class Action : int
     {
         Up,
@@ -45,10 +46,12 @@ namespace ps2x::input
         RightStickDown,
         RightStickLeft,
         RightStickRight,
+        SpeedUp, // held: the game runs faster (PS2X_SPEED_UP sets how much)
         Count
     };
     constexpr int kActionCount = static_cast<int>(Action::Count);
     constexpr int kButtonActionCount = static_cast<int>(Action::LeftStickUp);
+    constexpr int kPadActionCount = static_cast<int>(Action::SpeedUp); // the PS2 pad's buttons and stick directions
 
     // Standard gamepad buttons, by position: South is A on Xbox and Cross on PlayStation pads.
     enum class GamepadButton : int
@@ -97,12 +100,28 @@ namespace ps2x::input
         Kind kind = Kind::None;
         int code = 0;
         int direction = 0;
+        // A combination: a second input of the same kind (key, or controller input) that must be held
+        // too, such as both triggers. While a combination is held, its inputs count for nothing else.
+        Kind withKind = Kind::None;
+        int withCode = 0;
+        int withDirection = 0;
 
         static Binding key(int glfwKey) { return {Kind::Key, glfwKey, 0}; }
         static Binding button(GamepadButton b) { return {Kind::Button, static_cast<int>(b), 0}; }
         static Binding axis(GamepadAxis a, int dir) { return {Kind::Axis, static_cast<int>(a), dir < 0 ? -1 : 1}; }
+        static Binding combination(const Binding &first, const Binding &second)
+        {
+            Binding b = first.first();
+            b.withKind = second.kind;
+            b.withCode = second.code;
+            b.withDirection = second.direction;
+            return b;
+        }
 
         bool isNone() const { return kind == Kind::None; }
+        bool isCombination() const { return withKind != Kind::None; }
+        Binding first() const { return {kind, code, direction}; }
+        Binding second() const { return {withKind, withCode, withDirection}; }
         bool isKeyboard() const { return kind == Kind::Key; }
         bool isController() const { return kind == Kind::Button || kind == Kind::Axis; }
         bool operator==(const Binding &) const = default;
@@ -147,8 +166,10 @@ namespace ps2x::input
     const char *gamepadButtonId(GamepadButton button);
     const char *gamepadButtonLabel(GamepadButton button); // "South (A / Cross)"
 
-    std::string bindingId(const Binding &binding); // "Space", "South", "LeftTrigger", "LeftX-"; empty for none
-    std::string bindingLabel(const Binding &binding); // "Left Shift", "South (A / Cross)", "Left stick left"
+    // "Space", "South", "LeftTrigger", "LeftX-", "LeftTrigger + RightTrigger"; empty for none
+    std::string bindingId(const Binding &binding);
+    // "Left Shift", "South (A / Cross)", "Left stick left", "Left trigger (LT / L2) + Right trigger (RT / R2)"
+    std::string bindingLabel(const Binding &binding);
     std::optional<Binding> bindingFromId(std::string_view id);
 
     // Keys the runtime keeps for itself: F1 statistics, F3 speed counter, F5 internal resolution,
@@ -171,7 +192,7 @@ namespace ps2x::input
 
     struct PadState
     {
-        uint32_t pressed = 0;                      // bit n set: button Action n is held
+        uint32_t pressed = 0;                      // bit n set: button Action n (or SpeedUp) is held
         std::array<float, 4> sticks{};             // left x, left y, right x, right y, each -1..1
         bool isPressed(Action action) const { return (pressed >> static_cast<int>(action)) & 1u; }
     };

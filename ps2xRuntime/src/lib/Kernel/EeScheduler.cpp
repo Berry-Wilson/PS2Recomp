@@ -1967,7 +1967,13 @@ void EeScheduler::processDueDeadlines()
                 const auto vblankNow = std::chrono::steady_clock::now();
                 if (ps2x::fast_frames::on())
                 {
-                    nextVBlankHost = vblankNow;
+                    // No limit, or a multiple of 60 Hz paced like normal frames (no debt carried).
+                    const int factor = ps2x::fast_frames::factor();
+                    nextVBlankHost = factor <= 0 ? vblankNow : scheduled.hostDeadline + kVBlankPeriod / factor;
+                    if (nextVBlankHost < vblankNow)
+                    {
+                        nextVBlankHost = vblankNow;
+                    }
                 }
                 else
                 {

@@ -41,6 +41,7 @@ namespace ps2x::input
             {"right_stick_down", "Right stick down"},
             {"right_stick_left", "Right stick left"},
             {"right_stick_right", "Right stick right"},
+            {"speed_up", "Speed up"},
         };
 
         struct KeyName
@@ -103,6 +104,7 @@ namespace ps2x::input
         constexpr int kKeyF25 = 314;
         constexpr int kKeyKeypad0 = 320;
         constexpr int kKeyKeypad9 = 329;
+        constexpr int kDefaultSpeedUpKey = 258; // Tab, which Select had before speed-up existed
 
         struct ButtonName
         {
@@ -238,7 +240,7 @@ namespace ps2x::input
         key(Action::L3, 341);             // Left Control
         key(Action::R3, 345);             // Right Control
         key(Action::Start, 257);          // Enter
-        key(Action::Select, 258);         // Tab
+        key(Action::Select, 259);         // Backspace
         key(Action::LeftStickUp, 'W');
         key(Action::LeftStickDown, 'S');
         key(Action::LeftStickLeft, 'A');
@@ -247,6 +249,7 @@ namespace ps2x::input
         key(Action::RightStickDown, 'K');
         key(Action::RightStickLeft, 'J');
         key(Action::RightStickRight, 'L');
+        key(Action::SpeedUp, kDefaultSpeedUpKey);
 
         // Controller: same positions as a PS2 pad; the sticks come from StickSettings.
         pad(Action::Up, Binding::button(GamepadButton::DpadUp));
@@ -265,6 +268,8 @@ namespace ps2x::input
         pad(Action::R3, Binding::button(GamepadButton::RightStick));
         pad(Action::Start, Binding::button(GamepadButton::Start));
         pad(Action::Select, Binding::button(GamepadButton::Back));
+        pad(Action::SpeedUp, Binding::combination(Binding::axis(GamepadAxis::LeftTrigger, 1),
+                                                  Binding::axis(GamepadAxis::RightTrigger, 1)));
         return b;
     }
 
@@ -344,66 +349,102 @@ namespace ps2x::input
         return i >= 0 && i < kGamepadButtonCount ? kButtonNames[i].label : "";
     }
 
-    std::string bindingId(const Binding &binding)
+    namespace
     {
-        switch (binding.kind)
+        std::string singleId(const Binding &binding)
         {
-        case Binding::Kind::Key:
-            return keyId(binding.code);
-        case Binding::Kind::Button:
-            return gamepadButtonId(static_cast<GamepadButton>(binding.code));
-        case Binding::Kind::Axis:
+            switch (binding.kind)
+            {
+            case Binding::Kind::Key:
+                return keyId(binding.code);
+            case Binding::Kind::Button:
+                return gamepadButtonId(static_cast<GamepadButton>(binding.code));
+            case Binding::Kind::Axis:
+                for (const AxisName &a : kAxisNames)
+                {
+                    if (static_cast<int>(a.axis) == binding.code && a.direction == binding.direction)
+                        return a.id;
+                }
+                return {};
+            default:
+                return {};
+            }
+        }
+
+        std::string singleLabel(const Binding &binding)
+        {
+            switch (binding.kind)
+            {
+            case Binding::Kind::Key:
+            {
+                const std::string id = keyId(binding.code);
+                return id.empty() ? "Key " + std::to_string(binding.code) : spaced(id);
+            }
+            case Binding::Kind::Button:
+                return gamepadButtonLabel(static_cast<GamepadButton>(binding.code));
+            case Binding::Kind::Axis:
+                for (const AxisName &a : kAxisNames)
+                {
+                    if (static_cast<int>(a.axis) == binding.code && a.direction == binding.direction)
+                        return a.label;
+                }
+                return {};
+            default:
+                return {};
+            }
+        }
+
+        std::optional<Binding> singleFromId(std::string_view id)
+        {
+            id = trim(id);
+            if (id.empty() || equalsIgnoreCase(id, "none"))
+                return Binding{};
+            for (int i = 0; i < kGamepadButtonCount; ++i)
+            {
+                if (equalsIgnoreCase(id, kButtonNames[i].id))
+                    return Binding::button(static_cast<GamepadButton>(i));
+            }
             for (const AxisName &a : kAxisNames)
             {
-                if (static_cast<int>(a.axis) == binding.code && a.direction == binding.direction)
-                    return a.id;
+                if (equalsIgnoreCase(id, a.id))
+                    return Binding::axis(a.axis, a.direction);
             }
-            return {};
-        default:
-            return {};
+            if (const auto key = keyFromId(id))
+                return Binding::key(*key);
+            return std::nullopt;
         }
+    }
+
+    std::string bindingId(const Binding &binding)
+    {
+        const std::string first = singleId(binding.first());
+        if (!binding.isCombination() || first.empty())
+            return first;
+        const std::string second = singleId(binding.second());
+        return second.empty() ? std::string() : first + " + " + second;
     }
 
     std::string bindingLabel(const Binding &binding)
     {
-        switch (binding.kind)
-        {
-        case Binding::Kind::Key:
-        {
-            const std::string id = keyId(binding.code);
-            return id.empty() ? "Key " + std::to_string(binding.code) : spaced(id);
-        }
-        case Binding::Kind::Button:
-            return gamepadButtonLabel(static_cast<GamepadButton>(binding.code));
-        case Binding::Kind::Axis:
-            for (const AxisName &a : kAxisNames)
-            {
-                if (static_cast<int>(a.axis) == binding.code && a.direction == binding.direction)
-                    return a.label;
-            }
-            return {};
-        default:
-            return {};
-        }
+        const std::string first = singleLabel(binding.first());
+        return binding.isCombination() ? first + " + " + singleLabel(binding.second()) : first;
     }
 
+    // One input, or two joined by "+" for a combination. Axis names end in + or -, so "LeftX++RightX-"
+    // is split where both sides are inputs.
     std::optional<Binding> bindingFromId(std::string_view id)
     {
         id = trim(id);
-        if (id.empty() || equalsIgnoreCase(id, "none"))
-            return Binding{};
-        for (int i = 0; i < kGamepadButtonCount; ++i)
+        if (const auto single = singleFromId(id))
+            return single;
+        for (size_t plus = id.find('+'); plus != std::string_view::npos; plus = id.find('+', plus + 1))
         {
-            if (equalsIgnoreCase(id, kButtonNames[i].id))
-                return Binding::button(static_cast<GamepadButton>(i));
+            const auto first = singleFromId(id.substr(0, plus));
+            const auto second = singleFromId(id.substr(plus + 1));
+            if (first && second && !first->isNone() && !second->isNone() && first->isKeyboard() == second->isKeyboard() &&
+                !(*first == *second))
+                return Binding::combination(*first, *second);
         }
-        for (const AxisName &a : kAxisNames)
-        {
-            if (equalsIgnoreCase(id, a.id))
-                return Binding::axis(a.axis, a.direction);
-        }
-        if (const auto key = keyFromId(id))
-            return Binding::key(*key);
         return std::nullopt;
     }
 
@@ -419,7 +460,9 @@ namespace ps2x::input
     {
         std::ostringstream out;
         out << "# PS2 pad controls. Each line is a pad button or stick direction, then up to two\n"
-               "# bindings separated by commas, or none. Missing lines keep their defaults.\n";
+               "# bindings separated by commas, or none. Missing lines keep their defaults.\n"
+               "# speed_up is held to run the game faster. A binding can be two inputs joined by +,\n"
+               "# held together, such as LeftTrigger + RightTrigger.\n";
         auto section = [&](const char *name, auto &slots)
         {
             out << "\n[" << name << "]\n";
@@ -469,6 +512,7 @@ namespace ps2x::input
                 warnings->push_back("line " + std::to_string(line) + ": " + message);
         };
 
+        bool speedUpKeySet = false;
         int lineNumber = 0;
         size_t pos = 0;
         while (pos <= text.size())
@@ -577,11 +621,15 @@ namespace ps2x::input
                     warn(lineNumber, "unknown binding " + std::string(token));
                 else if (!binding->isNone() && binding->isKeyboard() != keyboard)
                     warn(lineNumber, std::string(token) + (keyboard ? " is not a key" : " is not a controller input"));
+                else if (binding->isCombination() && *action != Action::SpeedUp)
+                    warn(lineNumber, std::string(token) + ": only speed_up takes two inputs at once");
                 else if (!binding->isNone())
                     parsed.push_back(*binding);
                 if (comma == value.size())
                     break;
             }
+            if (keyboard && *action == Action::SpeedUp)
+                speedUpKeySet = true;
             const size_t slots = keyboard ? kKeyboardSlots : kControllerSlots;
             if (parsed.size() > slots)
                 warn(lineNumber, "only the first " + std::to_string(slots) + " bindings are used");
@@ -592,6 +640,21 @@ namespace ps2x::input
                     bindings.keyboard[static_cast<int>(*action)][i] = b;
                 else
                     bindings.controller[static_cast<int>(*action)][i] = b;
+            }
+        }
+        // A file from before speed-up existed has no speed_up line and may give its default key (Tab)
+        // to a pad button, as the defaults then did for Select. Speed-up then has no key, so one key
+        // doesn't do both; the player can bind one.
+        if (!speedUpKeySet)
+        {
+            const Binding tab = Binding::key(kDefaultSpeedUpKey);
+            for (int i = 0; i < kPadActionCount; ++i)
+            {
+                for (const Binding &b : bindings.keyboard[i])
+                {
+                    if (b == tab)
+                        bindings.keyboard[static_cast<int>(Action::SpeedUp)] = {};
+                }
             }
         }
         return bindings;
@@ -623,36 +686,73 @@ namespace ps2x::input
         return axis == GamepadAxis::LeftTrigger || axis == GamepadAxis::RightTrigger ? 0.1f : 0.5f;
     }
 
+    namespace
+    {
+        bool singleActive(const Binding &binding, const std::function<bool(int)> &keyDown, const GamepadState *gamepad)
+        {
+            switch (binding.kind)
+            {
+            case Binding::Kind::Key:
+                return keyDown && keyDown(binding.code);
+            case Binding::Kind::Button:
+                return gamepad && binding.code >= 0 && binding.code < kGamepadButtonCount && gamepad->buttons[binding.code];
+            case Binding::Kind::Axis:
+                return gamepad && binding.code >= 0 && binding.code < kGamepadAxisCount &&
+                       gamepad->axes[binding.code] * static_cast<float>(binding.direction) >
+                           axisThreshold(static_cast<GamepadAxis>(binding.code));
+            default:
+                return false;
+            }
+        }
+    }
+
     bool isActive(const Binding &binding, const std::function<bool(int)> &keyDown, const GamepadState *gamepad)
     {
-        switch (binding.kind)
-        {
-        case Binding::Kind::Key:
-            return keyDown && keyDown(binding.code);
-        case Binding::Kind::Button:
-            return gamepad && binding.code >= 0 && binding.code < kGamepadButtonCount && gamepad->buttons[binding.code];
-        case Binding::Kind::Axis:
-            return gamepad && binding.code >= 0 && binding.code < kGamepadAxisCount &&
-                   gamepad->axes[binding.code] * static_cast<float>(binding.direction) >
-                       axisThreshold(static_cast<GamepadAxis>(binding.code));
-        default:
-            return false;
-        }
+        return singleActive(binding.first(), keyDown, gamepad) &&
+               (!binding.isCombination() || singleActive(binding.second(), keyDown, gamepad));
     }
 
     PadState evaluate(const Bindings &bindings, const std::function<bool(int)> &keyDown,
                       const std::vector<GamepadState> &gamepads)
     {
         PadState state;
+        // The inputs of a combination being held count for nothing else meanwhile, so holding both
+        // triggers for speed-up doesn't press L2 and R2 too. used[0] is the keyboard; used[1 + p] pad p.
+        std::vector<std::vector<Binding>> used(1 + gamepads.size());
+        auto take = [&](const Binding &b, size_t source, const std::function<bool(int)> &keys, const GamepadState *pad)
+        {
+            if (b.isCombination() && isActive(b, keys, pad))
+            {
+                used[source].push_back(b.first());
+                used[source].push_back(b.second());
+            }
+        };
+        for (int i = 0; i < kActionCount; ++i)
+        {
+            for (const Binding &b : bindings.keyboard[i])
+                take(b, 0, keyDown, nullptr);
+            for (size_t p = 0; p < gamepads.size(); ++p)
+            {
+                for (const Binding &b : bindings.controller[i])
+                    take(b, 1 + p, nullptr, &gamepads[p]);
+            }
+        }
+        auto counts = [&](const Binding &b, size_t source, const std::function<bool(int)> &keys, const GamepadState *pad)
+        {
+            if (!isActive(b, keys, pad))
+                return false;
+            return b.isCombination() || std::find(used[source].begin(), used[source].end(), b) == used[source].end();
+        };
+
         std::array<bool, kActionCount> active{};
         for (int i = 0; i < kActionCount; ++i)
         {
             for (const Binding &b : bindings.keyboard[i])
-                active[i] = active[i] || isActive(b, keyDown, nullptr);
-            for (const GamepadState &pad : gamepads)
+                active[i] = active[i] || counts(b, 0, keyDown, nullptr);
+            for (size_t p = 0; p < gamepads.size(); ++p)
             {
                 for (const Binding &b : bindings.controller[i])
-                    active[i] = active[i] || isActive(b, nullptr, &pad);
+                    active[i] = active[i] || counts(b, 1 + p, nullptr, &gamepads[p]);
             }
         }
         for (int i = 0; i < kButtonActionCount; ++i)
@@ -660,6 +760,8 @@ namespace ps2x::input
             if (active[i])
                 state.pressed |= 1u << i;
         }
+        if (active[static_cast<int>(Action::SpeedUp)])
+            state.pressed |= 1u << static_cast<int>(Action::SpeedUp);
 
         auto merge = [&state](int index, float value)
         {

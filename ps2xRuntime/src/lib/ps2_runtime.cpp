@@ -13,6 +13,8 @@
 #include "runtime/audio_volume.h"
 #include "runtime/memcard_backup.h"
 #include "runtime/notice.h"
+#include "runtime/fast_frames.h"
+#include "runtime/speed_up.h"
 #include "imgui.h"
 
 #endif
@@ -3648,9 +3650,15 @@ void PS2Runtime::run()
                 requestSaveState(s_stateSlot);
             if (hostinput::IsKeyPressed(KEY_F8))
                 requestLoadState(s_stateSlot);
-            // PCSX2 draws the picture, so these lines go to its overlay.
+            // Speed-up runs while its binding is held. It is read here, at each present, rather than
+            // when the game reads the pad, so letting go is noticed whatever the game is doing.
+            const bool speedUp = ps2x::speed_up::held();
+            ps2x::fast_frames::setSpeedUp(speedUp ? ps2x::speed_up::factor() : 1);
+            // PCSX2 draws the picture, so these lines go to its overlay. Empty lines take no room, so
+            // the speed-up mark sits in the top left corner unless the others are showing.
             ps2xPcsx2SetOverlay(0u, s_showRate ? text : "", rateColor);
             ps2xPcsx2SetOverlay(1u, notice.c_str(), IM_COL32(255, 255, 255, 255));
+            ps2xPcsx2SetOverlay(2u, speedUp ? ">>" : "", IM_COL32(255, 255, 255, 255));
         }
         // The debug panel is not drawn here: PCSX2 owns the picture and its ImGui lives in the DLL, so
         // the panel has nothing to draw into. F1 shows PCSX2's statistics overlay instead.
