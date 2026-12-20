@@ -195,6 +195,7 @@ namespace ps2x::iop::detail
             nextModuleId = 1;
             moduleCursor = kModuleLoadBase;
             totalCycles = 0;
+            scheduledCycles = 0;
             totalInstructions = 0;
             eeCycleCarry = 0;
             activeCpu = nullptr;
@@ -724,7 +725,13 @@ namespace ps2x::iop::detail
         {
             try
             {
-                const uint64_t target = totalCycles + cycles;
+                // Slices end up to a block past their target, and synchronous calls into the IOP run
+                // outside any target. Both come off the next targets: counted from totalCycles they
+                // would add up, and the IOP (with the SPU2) would run a few percent too fast.
+                scheduledCycles += cycles;
+                if (totalCycles > scheduledCycles + kMaxCyclesAhead)
+                    scheduledCycles = totalCycles - kMaxCyclesAhead;
+                const uint64_t target = scheduledCycles;
                 while (totalCycles < target)
                 {
                     if ((cachedThread != nullptr || cachedIdle) && kernel.readyEvents() == cachedReadyEvents &&
@@ -1044,6 +1051,8 @@ namespace ps2x::iop::detail
         uint32_t nextModuleId = 1;
         uint32_t moduleCursor = kModuleLoadBase;
         uint64_t totalCycles = 0;
+        uint64_t scheduledCycles = 0; // where the EE's clock says totalCycles should be (see runCycles)
+        static constexpr uint64_t kMaxCyclesAhead = kIopClockHz / 60u; // the rest of a long call is forgiven
         uint64_t totalInstructions = 0;
         uint64_t eeCycleCarry = 0;
         CpuState *activeCpu = nullptr;
