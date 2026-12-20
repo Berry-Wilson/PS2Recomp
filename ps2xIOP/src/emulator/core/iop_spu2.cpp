@@ -117,6 +117,7 @@ namespace ps2x::iop::detail
 {
     namespace
     {
+        constexpr size_t kMemInFrames = 512u; // the core's own auto-DMA input buffer
         constexpr uint32_t kAddressMask = IopSpu2::RamHalfwords - 1u;
         constexpr uint32_t kCoreStride = 0x400u;
         constexpr uint32_t kVoiceAddrBase = 0x1C0u;
@@ -299,6 +300,16 @@ namespace ps2x::iop::detail
         const bool irq = m_irq;
         m_irq = false;
         return irq;
+    }
+
+    uint32_t IopSpu2::dmaAddress(int c) const
+    {
+        const Core &core = m_cores[c & 1];
+        if (!core.dmaAuto || core.memIn.size() <= kMemInFrames)
+            return core.dmaEnd;
+        // Frames still to be fetched, 4 bytes each, in the bus's 64-byte bursts.
+        const uint32_t left = static_cast<uint32_t>(core.memIn.size() - kMemInFrames) * 4u;
+        return core.dmaEnd - ((left + 63u) & ~63u);
     }
 
     void IopSpu2::setDmaReady(int core, bool ready)
@@ -922,7 +933,9 @@ namespace ps2x::iop::detail
         ++m_statDma;
 
         const uint32_t base = static_cast<uint32_t>(c) * kCoreStride;
-        if (toSpu && (regValue(base + kAdmas) & (1u << c)) != 0u)
+        core.dmaEnd = madr + bytes;
+        core.dmaAuto = toSpu && (regValue(base + kAdmas) & (1u << c)) != 0u;
+        if (core.dmaAuto)
         {
             // Auto-DMA: 1 KB blocks of 256 left samples followed by 256 right samples.
             const uint32_t blocks = bytes / 1024u;
@@ -940,7 +953,7 @@ namespace ps2x::iop::detail
             m_statAdmaFrames += static_cast<uint64_t>(blocks) * 256u;
             // The SPU2 double-buffers 512 frames; the transfer ends once its data is buffered.
             const uint64_t queued = core.memIn.size();
-            return queued > 512u ? (queued - 512u) * IopCyclesPerSample : 64u;
+            return queued > kMemInFrames ? (queued - kMemInFrames) * IopCyclesPerSample : 64u;
         }
 
         const uint32_t halfwords = bytes / 2u;

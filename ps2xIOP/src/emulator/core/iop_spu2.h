@@ -30,6 +30,9 @@ namespace ps2x::iop::detail
         // and returns how many IOP cycles until the transfer counts as complete. Auto-DMA (ADMA)
         // transfers feed the core's PCM input and complete as playback consumes them.
         uint64_t startDma(int core, uint8_t *iopRam, uint32_t iopRamSize, uint32_t madr, uint32_t bytes, bool toSpu);
+        // The address a core's last DMA has got to (its channel's MADR). An auto-DMA advances as playback
+        // takes the data; drivers report it to games, which refill a looping buffer behind it.
+        [[nodiscard]] uint32_t dmaAddress(int core) const;
         // Clears STATX's DMA-ready bit while a transfer runs and sets it when it ends.
         void setDmaReady(int core, bool ready);
 
@@ -97,6 +100,8 @@ namespace ps2x::iop::detail
             int32_t out[2] = {0, 0};      // last mixed core output (core 0 feeds core 1's external input)
             // ADMA PCM input, interleaved stereo frames.
             std::deque<std::array<int16_t, 2>> memIn;
+            uint32_t dmaEnd = 0; // IOP address just after the last DMA's data
+            bool dmaAuto = false;
 
             // Reverb: the work area's current position (halfwords from ESA), the wet input
             // history for the 48 -> 24 kHz decimation, and the half-rate output (zero-stuffed)

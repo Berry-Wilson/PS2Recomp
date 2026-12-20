@@ -241,7 +241,16 @@ namespace ps2x::iop::detail
     {
         const auto value = m_hardware.find(address);
         if (value != m_hardware.end())
+        {
+            // While an SPU2 DMA runs, its channel's MADR moves with it.
+            if (address == kDmaSpu0Chcr - 8u || address == kDmaSpu1Chcr - 8u)
+            {
+                const auto chcr = m_hardware.find(address + 8u);
+                if (chcr != m_hardware.end() && (chcr->second & kDmaStart) != 0u)
+                    return m_spu2.dmaAddress(address == kDmaSpu1Chcr - 8u ? 1 : 0);
+            }
             return value->second;
+        }
         switch (address)
         {
         case 0x1F801070u:
@@ -313,6 +322,7 @@ namespace ps2x::iop::detail
         const uint32_t chcr = secondCore ? kDmaSpu1Chcr : kDmaSpu0Chcr;
         if (const auto current = m_hardware.find(chcr); current != m_hardware.end())
             current->second &= ~kDmaStart;
+        m_hardware[chcr - 8u] = m_spu2.dmaAddress(secondCore ? 1 : 0); // MADR stays where it ended
         m_spu2.setDmaReady(secondCore ? 1 : 0, true);
     }
 
