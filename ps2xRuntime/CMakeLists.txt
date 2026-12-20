@@ -83,6 +83,16 @@ else()
     )
     FetchContent_MakeAvailable(raylib)
 
+    # raylib saves a screenshot of its own on F12, with numbers that start over at every launch, and
+    # config.h is the only switch for it. The runtime handles F12 itself.
+    set(PS2X_RAYLIB_CONFIG "${raylib_SOURCE_DIR}/src/config.h")
+    file(READ "${PS2X_RAYLIB_CONFIG}" PS2X_RAYLIB_CONFIG_TEXT)
+    string(REGEX REPLACE "\n#define SUPPORT_SCREEN_CAPTURE" "\n//#define SUPPORT_SCREEN_CAPTURE"
+        PS2X_RAYLIB_CONFIG_NEW "${PS2X_RAYLIB_CONFIG_TEXT}")
+    if(NOT PS2X_RAYLIB_CONFIG_NEW STREQUAL PS2X_RAYLIB_CONFIG_TEXT)
+        file(WRITE "${PS2X_RAYLIB_CONFIG}" "${PS2X_RAYLIB_CONFIG_NEW}")
+    endif()
+
     if(PS2X_ENABLE_DEBUG_UI AND NOT PS2X_IS_ANDROID)
         FetchContent_Declare(
             imgui

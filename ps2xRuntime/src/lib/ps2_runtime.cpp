@@ -21,6 +21,7 @@ static bool g_pcsx2Requested = false;
 #include "ps2x/iop/iop_subsystem.h"
 #include "ps2x/iop/spu2_output.h"
 
+#include <filesystem>
 #include <functional>
 #include <iostream>
 #include <stdexcept>
@@ -73,6 +74,79 @@ namespace
         g_spu2StreamActive = false;
     }
 #endif
+}
+
+namespace
+{
+    // A short message in the top-left corner after a hotkey, below the VSync counter.
+    struct HotkeyNotice
+    {
+        void show(const char *message)
+        {
+            text = message;
+            until = GetTime() + 2.0;
+            changed = true;
+        }
+
+        // Call between BeginDrawing and EndDrawing.
+        void draw()
+        {
+            if (!text.empty() && GetTime() >= until)
+            {
+                text.clear();
+                changed = true;
+            }
+#ifdef PS2X_GS_PCSX2
+            if (ps2xPcsx2Active())
+            {
+                if (changed)
+                    ps2xPcsx2SetOverlay(1u, text.c_str(), 0xFFFFFFFFu);
+                changed = false;
+                return;
+            }
+#endif
+            changed = false;
+            if (text.empty())
+                return;
+            const int fontSize = std::max(16, GetScreenHeight() / 36);
+            const int pad = fontSize / 3;
+            const int top = fontSize + pad * 2;
+            DrawRectangle(0, top, MeasureText(text.c_str(), fontSize) + pad * 2, fontSize + pad * 2, Color{0, 0, 0, 160});
+            DrawText(text.c_str(), pad, top + pad, fontSize, WHITE);
+        }
+
+        std::string text;
+        double until = 0.0;
+        bool changed = false;
+    };
+
+    void saveScreenshot(HotkeyNotice &notice)
+    {
+        const std::filesystem::path dir = std::filesystem::path(GetApplicationDirectory()) / "screenshots";
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        // Numbered on from the files already there, so no earlier screenshot is replaced.
+        static int s_next = 0;
+        std::filesystem::path path;
+        do
+            path = dir / TextFormat("screenshot%03i.png", s_next++);
+        while (std::filesystem::exists(path, ec));
+        const std::string name = path.filename().string();
+
+        bool saved = false;
+#ifdef PS2X_GS_PCSX2
+        if (ps2xPcsx2Active())
+            saved = ps2xPcsx2QueueSnapshot(path.string().c_str());
+        else
+#endif
+        {
+            rlDrawRenderBatchActive();
+            Image image = LoadImageFromScreen();
+            saved = ExportImage(image, path.string().c_str());
+            UnloadImage(image);
+        }
+        notice.show(saved ? TextFormat("Saved %s", name.c_str()) : "Screenshot could not be saved");
+    }
 }
 
 namespace ps2_stubs
@@ -2819,6 +2893,8 @@ void PS2Runtime::run()
         }
         gameThreadFinished.store(true, std::memory_order_release); });
 
+    HotkeyNotice notice;
+    int volumePercent = 100;
     uint64_t tick = 0;
     while (!isStopRequested() && !gameThreadFinished.load(std::memory_order_acquire))
     {
@@ -2979,14 +3055,25 @@ void PS2Runtime::run()
         // F1: PCSX2's statistics overlay (resolution, GS stats, frame times, GPU).
         if (ps2xPcsx2Active() && IsKeyPressed(KEY_F1))
             ps2xPcsx2ToggleOsd();
-        // F12: raylib saves its own (black) window contents as screenshotNNN.png during EndDrawing;
-        // PCSX2 saves the real picture under the same name at its next present, replacing it.
-        if (ps2xPcsx2Active() && IsKeyPressed(KEY_F12))
+        // F5: the next internal resolution.
+        if (ps2xPcsx2Active() && IsKeyPressed(KEY_F5))
         {
-            static int s_screenshotCounter = 0; // mirrors raylib's counter
-            ps2xPcsx2QueueSnapshot(TextFormat("%s/screenshot%03i.png", GetWorkingDirectory(), s_screenshotCounter++));
+            if (const int upscale = ps2xPcsx2NextUpscale())
+                notice.show(TextFormat("Internal resolution %dx", upscale));
         }
 #endif
+        // F9 and F10: volume down and up by 10%.
+        if (IsKeyPressed(KEY_F9) || IsKeyPressed(KEY_F10))
+        {
+            volumePercent = std::clamp(volumePercent + (IsKeyPressed(KEY_F10) ? 10 : 0) - (IsKeyPressed(KEY_F9) ? 10 : 0), 0, 100);
+            SetMasterVolume(static_cast<float>(volumePercent) / 100.0f);
+            notice.show(TextFormat("Volume %d%%", volumePercent));
+        }
+        // F12: the picture as a PNG in screenshots\ next to the game (raylib's own F12 screenshot is
+        // switched off in CMakeLists.txt).
+        if (IsKeyPressed(KEY_F12))
+            saveScreenshot(notice);
+        notice.draw();
         if (m_debugUiInitialized && m_debugUiDrawCallback)
         {
             m_debugUiDrawCallback(*this, m_debugUiUserData);

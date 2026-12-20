@@ -29,6 +29,10 @@ float ps2xOutputAspect();
 // nothing unless PCSX2's GS is running.
 void ps2xPcsx2ToggleOsd();
 
+// Changes to the next internal resolution, 1x to 8x and then 1x again, and returns it. Returns 0
+// (and does nothing) unless PCSX2's GS is running.
+int ps2xPcsx2NextUpscale();
+
 // Tells PCSX2's GS a full-screen movie is playing (or is over): with PS2X_ASPECT=16:9 it shows the
 // picture at 4:3 meanwhile, as PCSX2's FMV aspect switch would (it goes by the IPU, which the runtime
 // doesn't use). Does nothing unless PCSX2's GS is running.

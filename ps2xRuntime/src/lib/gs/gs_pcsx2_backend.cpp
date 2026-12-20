@@ -28,6 +28,8 @@ namespace
     std::atomic<Ps2xGsSetOverlayFn> g_setOverlay{nullptr};
     std::atomic<Ps2xGsSnapshotFn> g_snapshot{nullptr};
     std::atomic<Ps2xGsSetOsdFn> g_setOsd{nullptr};
+    std::atomic<Ps2xGsSetUpscaleFn> g_setUpscale{nullptr};
+    std::atomic<float> g_upscale{1.0f};
     std::atomic<Ps2xGsSetMoviePlayingFn> g_setMoviePlaying{nullptr};
     std::atomic<bool> g_osdShown{false};
     std::atomic<bool> g_active{false};
@@ -121,6 +123,7 @@ namespace
             g_setOverlay.store(nullptr, std::memory_order_release);
             g_snapshot.store(nullptr, std::memory_order_release);
             g_setOsd.store(nullptr, std::memory_order_release);
+            g_setUpscale.store(nullptr, std::memory_order_release);
             g_setMoviePlaying.store(nullptr, std::memory_order_release);
             closeAtExit();
         }
@@ -146,6 +149,7 @@ namespace
             config.parent_window = parentWindow;
             config.renderer = envRenderer();
             config.upscale = upscale;
+            g_upscale.store(upscale, std::memory_order_release);
             config.widescreen = ps2xOutputAspect() > 0.0f ? 1 : 0;
             config.sharpness = static_cast<int>(envFloat("PS2X_PCSX2_SHARPNESS", 0.0f));
             config.vsync = 0; // the runtime paces frames itself
@@ -327,6 +331,7 @@ namespace
             }
             g_setOverlay.store(reinterpret_cast<Ps2xGsSetOverlayFn>(get("ps2xgs_set_overlay")), std::memory_order_release);
             g_setOsd.store(reinterpret_cast<Ps2xGsSetOsdFn>(get("ps2xgs_set_osd")), std::memory_order_release);
+            g_setUpscale.store(reinterpret_cast<Ps2xGsSetUpscaleFn>(get("ps2xgs_set_upscale")), std::memory_order_release);
             g_setMoviePlaying.store(reinterpret_cast<Ps2xGsSetMoviePlayingFn>(get("ps2xgs_set_movie_playing")), std::memory_order_release);
             std::cerr << "[pcsx2-gs] loaded " << dll.string() << std::endl;
             return true;
@@ -482,6 +487,20 @@ void ps2xPcsx2ToggleOsd()
         g_osdShown.store(show, std::memory_order_release);
         fn(show ? 1 : 0);
     }
+}
+
+int ps2xPcsx2NextUpscale()
+{
+    if (!g_active.load(std::memory_order_acquire))
+        return 0;
+    Ps2xGsSetUpscaleFn fn = g_setUpscale.load(std::memory_order_acquire);
+    if (!fn)
+        return 0;
+    const int current = static_cast<int>(g_upscale.load(std::memory_order_acquire));
+    const int next = current >= 8 || current < 1 ? 1 : current + 1;
+    g_upscale.store(static_cast<float>(next), std::memory_order_release);
+    fn(static_cast<float>(next));
+    return next;
 }
 
 void ps2xPcsx2SetMoviePlaying(bool playing)

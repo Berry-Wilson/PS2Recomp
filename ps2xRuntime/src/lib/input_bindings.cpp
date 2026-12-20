@@ -409,10 +409,10 @@ namespace ps2x::input
 
     bool isReservedKey(int glfwKey)
     {
-        // F1, F3, F5, F11 and F12: the hotkeys of the games using this runtime (overlay or debug
-        // panel, VSync counter, super-sampling, full screen, screenshot).
-        return glfwKey == kKeyF1 || glfwKey == kKeyF1 + 2 || glfwKey == kKeyF1 + 4 || glfwKey == kKeyF1 + 10 ||
-               glfwKey == kKeyF1 + 11;
+        // The runtime's own hotkeys: F1 (overlay or debug panel), F3 (VSync counter), F5 (internal
+        // resolution), F6 to F8 (kept for save states), F9 and F10 (volume), F11 (full screen) and
+        // F12 (screenshot). F2 and F4 are free.
+        return glfwKey == kKeyF1 || glfwKey == kKeyF1 + 2 || (glfwKey >= kKeyF1 + 4 && glfwKey <= kKeyF1 + 11);
     }
 
     std::string serialize(const Bindings &bindings)
