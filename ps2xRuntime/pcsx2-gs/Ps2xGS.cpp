@@ -28,6 +28,7 @@
 #include "pcsx2/GameDatabase.h"
 #include "pcsx2/ImGui/ImGuiOverlays.h"
 #include "pcsx2/Memory.h"
+#include "pcsx2/SaveState.h"
 
 #include "ps2x_gs_api.h"
 
@@ -39,6 +40,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <deque>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -59,6 +61,14 @@ namespace
 		REC_OSD = 8, // an int: 1 to show PCSX2's statistics overlay, 0 to hide it
 	};
 
+	// A save or load of the GS's state, carried out on the GS thread between two frames.
+	struct StateJob
+	{
+		FreezeAction action;
+		freezeData data;
+		std::promise<bool> done;
+	};
+
 	struct Frame
 	{
 		std::vector<u8> data; // records: [u32 kind][u32 bytes][8 zero bytes][payload, padded to 16 bytes]
@@ -66,6 +76,7 @@ namespace
 		u32 field = 0;
 		bool vsync = false;
 		bool quit = false;
+		StateJob *job = nullptr; // after data
 	};
 
 	// Sender side, under s_in_lock.
@@ -324,6 +335,16 @@ namespace
 				}
 				p += padded;
 			}
+			if (f->job)
+			{
+				// What was drawn at a higher resolution lives in textures; reading them back puts it
+				// in the graphics memory that is saved.
+				const bool read_back = GSConfig.UserHacks_ReadTCOnClose;
+				GSConfig.UserHacks_ReadTCOnClose = true;
+				const bool ok = GSfreeze(f->job->action, &f->job->data) == 0;
+				GSConfig.UserHacks_ReadTCOnClose = read_back;
+				f->job->done.set_value(ok);
+			}
 			if (f->vsync)
 			{
 				std::memcpy(s_regs, f->regs, sizeof(s_regs));
@@ -394,6 +415,29 @@ namespace
 			s_queue.push_back(std::move(f));
 		}
 		s_q_data.notify_one();
+	}
+
+	// Has the GS thread run a job after everything sent so far, and waits for it.
+	bool RunStateJob(FreezeAction action, void *data, unsigned size)
+	{
+		StateJob job;
+		job.action = action;
+		job.data.size = static_cast<int>(size);
+		job.data.data = static_cast<u8 *>(data);
+		std::future<bool> done = job.done.get_future();
+		auto f = std::make_unique<Frame>();
+		f->job = &job;
+		{
+			std::lock_guard<std::mutex> in(s_in_lock);
+			if (!s_open)
+				return false;
+			f->data.swap(s_cur);
+			// Straight to the queue: unlike a frame, it must not be dropped when the GS is behind.
+			std::lock_guard<std::mutex> lk(s_q_lock);
+			s_queue.push_back(std::move(f));
+		}
+		s_q_data.notify_one();
+		return done.get();
 	}
 
 	// An integer environment variable in [lo, hi]; false when unset or out of range.
@@ -695,6 +739,24 @@ PS2XGS_API void ps2xgs_snapshot(const char *path)
 	std::lock_guard<std::mutex> in(s_in_lock);
 	if (s_open && path)
 		AppendRecord(REC_SNAP, path, static_cast<u32>(std::strlen(path) + 1));
+}
+
+PS2XGS_API int ps2xgs_save_state(void *data, unsigned capacity)
+{
+	// The size does not depend on the state, so it needs no job.
+	freezeData need = {};
+	if (!s_open || GSfreeze(FreezeAction::Size, &need) != 0 || need.size <= 0)
+		return 0;
+	if (!data)
+		return need.size;
+	if (capacity < static_cast<unsigned>(need.size))
+		return 0;
+	return RunStateJob(FreezeAction::Save, data, capacity) ? need.size : 0;
+}
+
+PS2XGS_API int ps2xgs_load_state(const void *data, unsigned size)
+{
+	return data && size && RunStateJob(FreezeAction::Load, const_cast<void *>(data), size) ? 1 : 0;
 }
 
 PS2XGS_API void ps2xgs_close()

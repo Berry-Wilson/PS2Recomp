@@ -1,3 +1,4 @@
+#include "ps2x/iop/state_archive.h"
 #include "ps2x/iop/iop_subsystem.h"
 
 #include "iop_service.h"
@@ -273,5 +274,13 @@ namespace ps2x::iop
             snapshot.services.push_back(std::move(row));
         }
         return snapshot;
+    }
+
+    void IopSubsystem::serialize(StateArchive &state)
+    {
+        m_impl->moduleManager.serialize(state);
+        m_impl->emulator.serialize(state);
+        if (state.loading())
+            m_impl->rebuildRoutes();
     }
 }

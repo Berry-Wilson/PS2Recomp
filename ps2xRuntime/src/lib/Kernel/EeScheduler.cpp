@@ -1,7 +1,14 @@
 #include "runtime/ee_scheduler.h"
 
+#include "../ps2_iop_host.h"
 #include "ps2_log.h"
 #include "ps2_runtime_macros.h"
+#include "ps2x/iop/iop_subsystem.h"
+#include "ps2x/iop/state_archive.h"
+#include "runtime/save_state.h"
+#ifdef PS2X_GS_PCSX2
+#include "runtime/gs/gs_pcsx2_backend.h"
+#endif
 
 #include <unordered_map>
 #include <algorithm>
@@ -182,6 +189,10 @@ void EeScheduler::run()
         if (m_stopRequested.load(std::memory_order_acquire))
         {
             break;
+        }
+        if (ps2x::save_state::pending() && serviceSaveState())
+        {
+            continue;
         }
 
         if (m_currentThreadId == 0)
@@ -2377,5 +2388,341 @@ void EeScheduler::publishIdleDebugContext()
     if (selected)
     {
         publishDebugContext(selected->activeContext());
+    }
+}
+
+// --- Save states -----------------------------------------------------------------------------
+// Between two dispatches every guest thread is plain data: its registers and what it waits for. The
+// exceptions are host functions waiting to finish something for a thread (a movie picture, a disc
+// read, a nested call); saving waits until there are none.
+
+bool ps2IopSettle(ps2x::iop::IopSubsystem &iop, PS2IopHostAdapter &host);          // ps2_runtime.cpp
+void ps2IopSerialize(ps2x::iop::IopSubsystem &iop, ps2x::iop::StateArchive &state); // ps2_runtime.cpp
+void ps2Vif1WorkerDrain();                                                         // ps2_memory.cpp
+void serializeVif1Continuation(ps2x::iop::StateArchive &state);                    // ps2_vif1_interpreter.cpp
+
+namespace ps2_stubs
+{
+    void serializeCdState(ps2x::iop::StateArchive &state);
+    void serializeDmaState(ps2x::iop::StateArchive &state);
+    void serializePadState(ps2x::iop::StateArchive &state);
+    void serializeAudioState(ps2x::iop::StateArchive &state);
+    void serializeSifState(ps2x::iop::StateArchive &state);
+    void serializeMemoryCardState(ps2x::iop::StateArchive &state);
+    bool memoryCardBusy();
+    bool libcFilesOpen();
+    bool mpegPlaybackActive();
+    void resetMpegStubState();
+}
+
+namespace ps2_syscalls
+{
+    void serializeRpcState(ps2x::iop::StateArchive &state);
+}
+
+namespace
+{
+    using ps2x::iop::StateArchive;
+
+    void serializeInvocation(StateArchive &state, GuestInvocation &item)
+    {
+        state(item.kind, item.sequence, item.tag, item.context);
+    }
+
+    template <size_t Index = 0>
+    void serializeWaitPayload(StateArchive &state, EeWaitPayload &payload, size_t index)
+    {
+        if constexpr (Index < std::variant_size_v<EeWaitPayload>)
+        {
+            if (index != Index)
+            {
+                serializeWaitPayload<Index + 1>(state, payload, index);
+                return;
+            }
+            if (state.loading())
+                payload.emplace<Index>();
+            if constexpr (Index != 0)
+                state(std::get<Index>(payload));
+        }
+        else
+            state.fail();
+    }
+
+    void serializeThread(StateArchive &state, GuestThread &item)
+    {
+        state(item.id, item.context, item.entry, item.stack, item.stackSize, item.gp, item.attr, item.option, item.arg,
+              item.initialPriority, item.currentPriority, item.status, item.suspendCount, item.suspendAfterInterrupt,
+              item.wakeupCount, item.ownsStack, item.tlsBase, item.wait.reason);
+        uint32_t payload = static_cast<uint32_t>(item.wait.payload.index());
+        state(payload);
+        serializeWaitPayload(state, item.wait.payload, payload);
+        uint32_t invocations = static_cast<uint32_t>(item.invocations.size());
+        state(invocations);
+        if (state.loading())
+        {
+            if (!state.ok() || invocations > 64u)
+            {
+                state.fail();
+                return;
+            }
+            item.invocations.resize(invocations);
+        }
+        for (GuestInvocation &invocation : item.invocations)
+            serializeInvocation(state, invocation);
+    }
+}
+
+std::string EeScheduler::saveStateBusy(bool saving)
+{
+    assertExecutor();
+#ifdef PS2X_GS_PCSX2
+    if (!ps2xPcsx2CanSaveState())
+#endif
+        return "the graphics engine can't do it";
+    if (saving && ps2_stubs::mpegPlaybackActive())
+        return "a movie is playing";
+    if (ps2_stubs::memoryCardBusy())
+        return "the memory card is in use";
+
+    // Let the threads working alongside the EE catch up. What they deliver is handled by the normal
+    // loop, so look again after that.
+    ps2Vif1WorkerDrain();
+    const bool settled = ps2IopSettle(*m_runtime.m_iopSubsystem, *m_runtime.m_iopHost);
+    const std::string loading = "the game is loading";
+    {
+        std::lock_guard lock(m_eventMutex);
+        if (!settled || ps2Vif1WorkerHasCompletions() || !m_events.empty() || m_insideInterrupt)
+            return loading;
+    }
+    const PS2Memory &memory = m_runtime.memory();
+    if (!m_runtime.m_gifArbiter.empty() || !memory.m_pendingGifTransfers.empty() ||
+        !memory.m_pendingVif0Transfers.empty() || !memory.m_pendingVif1Transfers.empty())
+        return loading;
+    if (!saving)
+        return {};
+
+    if (ps2_stubs::libcFilesOpen() || !m_runtime.vfs().descriptors().empty())
+        return "the game has a file open";
+    for (const GuestInvocation &invocation : m_pendingInvocations)
+        if (invocation.onComplete)
+            return loading;
+    for (const auto &[id, item] : m_threads)
+    {
+        (void)id;
+        if (item.wait.completion || item.resumeCompletion)
+            return loading;
+        for (const GuestInvocation &invocation : item.invocations)
+            if (invocation.onComplete)
+                return loading;
+    }
+    return {};
+}
+
+bool EeScheduler::serviceSaveState()
+{
+    assertExecutor();
+    const bool loaded = ps2x::save_state::service([this](bool saving)
+                                                  { return saveStateBusy(saving); },
+                                                  [this](StateArchive &state)
+                                                  { return serializeState(state); });
+    if (loaded)
+    {
+        m_checkpointPending.store(true, std::memory_order_release);
+        copyMainContextToRuntime();
+        publishSnapshot();
+    }
+    return loaded;
+}
+
+bool EeScheduler::serializeState(StateArchive &state)
+{
+    // Sizes of what is copied as bytes: a build that lays any of it out differently refuses the file
+    // here, before anything is replaced.
+    uint32_t aspect = 0u;
+#ifdef PS2X_GS_PCSX2
+    // Views in guest memory are laid out for the aspect ratio the game runs at.
+    aspect = static_cast<uint32_t>(ps2xOutputAspect() * 1000.0f);
+#endif
+    const std::array<uint32_t, 7> expected = {
+        static_cast<uint32_t>(sizeof(R5900Context)), static_cast<uint32_t>(sizeof(VU1Interpreter)),
+        static_cast<uint32_t>(sizeof(GSRegisters)), static_cast<uint32_t>(sizeof(PS2Memory)),
+        static_cast<uint32_t>(sizeof(PS2Memory::EeTimer)), static_cast<uint32_t>(PS2_RAM_SIZE), aspect};
+    std::array<uint32_t, 7> layout = expected;
+    state(layout);
+    if (!state.ok() || layout != expected)
+        return false;
+
+    serializeKernel(state);
+    serializeHardware(state);
+    ps2_stubs::serializeCdState(state);
+    ps2_stubs::serializeDmaState(state);
+    ps2_stubs::serializePadState(state);
+    ps2_stubs::serializeAudioState(state);
+    ps2_stubs::serializeSifState(state);
+    ps2_stubs::serializeMemoryCardState(state);
+    ps2_syscalls::serializeRpcState(state);
+    ps2IopSerialize(*m_runtime.m_iopSubsystem, state);
+    if (state.loading())
+        ps2_stubs::resetMpegStubState();
+#ifdef PS2X_GS_PCSX2
+    ps2xPcsx2SerializeState(state);
+#endif
+    ps2x::save_state::serializeExtras(state);
+    return state.ok();
+}
+
+void EeScheduler::serializeKernel(StateArchive &state)
+{
+    state.section("ee kernel");
+    uint32_t threads = static_cast<uint32_t>(m_threads.size());
+    state(threads);
+    if (state.loading())
+    {
+        m_threads.clear();
+        for (uint32_t i = 0; i < threads && state.ok(); ++i)
+        {
+            GuestThread item;
+            serializeThread(state, item);
+            const int id = item.id;
+            m_threads.emplace(id, std::move(item));
+        }
+    }
+    else
+    {
+        for (auto &[id, item] : m_threads)
+        {
+            (void)id;
+            serializeThread(state, item);
+        }
+    }
+
+    const auto waitObjects = [&state](auto &objects, auto &&fields)
+    {
+        uint32_t size = static_cast<uint32_t>(objects.size());
+        state(size);
+        if (!state.loading())
+        {
+            for (auto &[id, item] : objects)
+            {
+                (void)id;
+                fields(item);
+                state(item.waiters);
+            }
+            return;
+        }
+        objects.clear();
+        for (uint32_t i = 0; i < size && state.ok(); ++i)
+        {
+            typename std::remove_reference_t<decltype(objects)>::mapped_type item;
+            fields(item);
+            state(item.waiters);
+            const int id = item.id;
+            objects.emplace(id, std::move(item));
+        }
+    };
+    waitObjects(m_semaphores, [&state](EeSemaphore &item)
+                { state(item.id, item.count, item.maxCount, item.initCount, item.attr, item.option); });
+    waitObjects(m_eventFlags, [&state](EeEventFlag &item)
+                { state(item.id, item.attr, item.option, item.initBits, item.bits); });
+
+    state(m_readyQueues, m_alarms, m_intcHandlers, m_dmacHandlers, m_nextThreadId, m_nextInvocationThreadId,
+          m_nextSemaphoreId, m_nextEventFlagId, m_nextAlarmId, m_nextIntcHandlerId, m_nextDmacHandlerId, m_intcHeadOrder,
+          m_intcTailOrder, m_dmacHeadOrder, m_dmacTailOrder, m_enabledIntcMask, m_enabledDmacMask, m_currentThreadId,
+          m_rescheduleRequested, m_timeSliceExpired, m_pendingEeTimerInterrupts, m_eeCycle, m_sliceEndCycle,
+          m_eventSequence, m_invocationSequence, m_vsyncTick, m_vsyncFlagAddress, m_vsyncTickAddress, m_gsVSyncCallback,
+          m_gsVSyncCallbackGp, m_gsVSyncCallbackSp, m_invocationStackTops, g_freeInvocationStacks[this],
+          g_pendingMaskedDmac[this]);
+
+    uint32_t invocations = static_cast<uint32_t>(m_pendingInvocations.size());
+    state(invocations);
+    if (state.loading())
+    {
+        m_pendingInvocations.clear();
+        if (!state.ok() || invocations > 4096u)
+        {
+            state.fail();
+            return;
+        }
+        m_pendingInvocations.resize(invocations);
+    }
+    for (GuestInvocation &invocation : m_pendingInvocations)
+        serializeInvocation(state, invocation);
+
+    {
+        std::lock_guard lock(m_eventMutex);
+        struct Deadline
+        {
+            uint64_t cycle;
+            uint64_t sequence;
+            EeEvent event;
+        };
+        std::vector<Deadline> deadlines;
+        for (const ScheduledEvent &item : m_deadlines)
+            deadlines.push_back({item.deadlineCycle, item.sequence, item.event});
+        state(deadlines);
+        if (state.loading())
+        {
+            // Events keep their distance in guest time; on the host's clock they start from now.
+            const auto now = std::chrono::steady_clock::now();
+            m_events.clear();
+            m_deadlines.clear();
+            for (const Deadline &item : deadlines)
+            {
+                const uint64_t ahead = item.cycle > m_eeCycle ? item.cycle - m_eeCycle : 0u;
+                m_deadlines.push_back(ScheduledEvent{item.cycle, now + eeCyclesToHostDuration(ahead), item.event, item.sequence});
+            }
+            updateNextDeadline();
+        }
+    }
+
+    state.section("runtime");
+    PS2Runtime &runtime = m_runtime;
+    {
+        std::lock_guard lock(runtime.m_eeKernelStateMutex);
+        state(runtime.m_eeExitHandlers, runtime.m_eeSyscallOverrides, runtime.m_eeSyscallMirrorAddresses);
+    }
+    {
+        std::scoped_lock lock(runtime.m_guestHeapMutex, runtime.m_asyncCallbackStackMutex);
+        state(runtime.m_guestHeapBlocks, runtime.m_guestHeapBase, runtime.m_guestHeapEnd, runtime.m_guestHeapLimit,
+              runtime.m_guestHeapSuggestedBase, runtime.m_guestHeapConfigured, runtime.m_asyncCallbackStackFloor,
+              runtime.m_asyncCallbackStackTop);
+    }
+}
+
+void EeScheduler::serializeHardware(StateArchive &state)
+{
+    state.section("hardware");
+    PS2Memory &memory = m_runtime.memory();
+    state.raw(memory.m_rdram, PS2_RAM_SIZE);
+    state.raw(memory.m_scratchpad, PS2_SCRATCHPAD_SIZE);
+    state.raw(memory.m_vu0Code, PS2_VU0_CODE_SIZE);
+    state.raw(memory.m_vu0Data, PS2_VU0_DATA_SIZE);
+    state.raw(memory.m_vu1Code, PS2_VU1_CODE_SIZE);
+    state.raw(memory.m_vu1Data, PS2_VU1_DATA_SIZE);
+    state.raw(&memory.gs_regs, sizeof(memory.gs_regs));
+    uint64_t vu0Generation = memory.m_vu0CodeGeneration.load();
+    uint64_t vu1Generation = memory.m_vu1CodeGeneration.load();
+    const uint64_t currentVu0 = vu0Generation;
+    const uint64_t currentVu1 = vu1Generation;
+    state(memory.m_seenGifCopy, memory.m_ioRegisters, memory.vif0_regs, memory.vif1_regs, memory.dma_regs,
+          memory.m_tlbEntries, memory.m_path3Masked, memory.m_vif1PendingPath2ImageQwc, memory.m_vif1PendingPath2DirectHl,
+          memory.m_path3MaskedFifo, memory.m_eeTimers, memory.m_eeTimerPendingCycles, memory.m_eeTimerBudget,
+          memory.m_gifFqcSet, vu0Generation, vu1Generation);
+    {
+        std::lock_guard lock(memory.m_completedDmacMutex);
+        state(memory.m_completedDmacCauses);
+    }
+    serializeVif1Continuation(state);
+
+    // The VUs are copied whole. That includes what they remember about their program memory, with
+    // pointers of the process that saved it; a program generation neither has seen makes them look
+    // everything up again before using any of it.
+    static_assert(std::is_trivially_copyable_v<VU1Interpreter>);
+    state.raw(&m_runtime.vu0(), sizeof(VU1Interpreter));
+    state.raw(&m_runtime.vu1(), sizeof(VU1Interpreter));
+    if (state.loading())
+    {
+        memory.m_vu0CodeGeneration.store(std::max(vu0Generation, currentVu0) + 1u);
+        memory.m_vu1CodeGeneration.store(std::max(vu1Generation, currentVu1) + 1u);
     }
 }

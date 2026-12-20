@@ -10,6 +10,8 @@
 
 namespace ps2x::iop
 {
+    class StateArchive;
+
     class IopSubsystem
     {
     public:
@@ -22,6 +24,9 @@ namespace ps2x::iop
         IopSubsystem &operator=(IopSubsystem &&) noexcept;
 
         void reset();
+
+        // Saves or loads everything the IOP holds (see state_archive.h). Not while it is running.
+        void serialize(StateArchive &state);
 
         [[nodiscard]] ModuleLoadResult loadModule(std::string_view path, const void *arguments = nullptr, uint32_t argumentSize = 0);
         [[nodiscard]] ModuleLoadResult loadModuleBuffer(uint32_t guestAddress, const void *arguments = nullptr, uint32_t argumentSize = 0);

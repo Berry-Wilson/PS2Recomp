@@ -11,6 +11,11 @@ namespace ps2x::iop
     class IopHost;
 }
 
+namespace ps2x::iop
+{
+    class StateArchive;
+}
+
 namespace ps2x::iop::detail
 {
     struct IopCpuState;
@@ -46,6 +51,7 @@ namespace ps2x::iop::detail
         IopRpcBridge(IopHost &host, IopMemory &memory, IopKernel &kernel) noexcept;
 
         void reset();
+        void serialize(StateArchive &state);
         [[nodiscard]] bool dispatchSifManImport(uint16_t ordinal, IopCpuState &cpu);
         [[nodiscard]] bool dispatchSifCmdImport(uint16_t ordinal, IopCpuState &cpu);
         [[nodiscard]] RpcResult handleRpc(const RpcRequest &request, IopGuestExecutor &executor);

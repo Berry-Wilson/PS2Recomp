@@ -10,6 +10,11 @@
 #include <unordered_set>
 #include <vector>
 
+namespace ps2x::iop
+{
+    class StateArchive;
+}
+
 namespace ps2x::iop::detail
 {
     class IopModuleManager
@@ -18,6 +23,7 @@ namespace ps2x::iop::detail
         IopModuleManager();
 
         void reset();
+        void serialize(StateArchive &state);
         void setServiceModuleKeys(std::vector<std::string> keys);
 
         [[nodiscard]] ModuleLoadResult loadHle(std::string_view path);
@@ -34,6 +40,8 @@ namespace ps2x::iop::detail
             std::string key;
             uint32_t references = 0u;
             bool physical = false;
+
+            void serialize(StateArchive &state);
         };
 
         void addLoadedKey(std::string_view key);

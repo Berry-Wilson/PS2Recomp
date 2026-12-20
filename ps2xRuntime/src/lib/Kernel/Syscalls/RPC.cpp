@@ -1,4 +1,5 @@
 #include "Common.h"
+#include "ps2x/iop/state_archive.h"
 #include "RPC.h"
 #include "../../ps2_iop_transport.h"
 
@@ -1004,5 +1005,25 @@ namespace ps2_syscalls
     {
         uint32_t queuePtr = getRegU32(ctx, 4);
         setReturnS32(ctx, static_cast<int32_t>(queuePtr));
+    }
+
+    void serializeRpcState(ps2x::iop::StateArchive &state)
+    {
+        state.section("rpc");
+        {
+            std::lock_guard<std::mutex> lock(g_rpc_mutex);
+            state(g_rpc_servers, g_rpc_clients, g_rpc_initialized, g_rpc_next_id, g_rpc_packet_index,
+                  g_rpc_server_index, g_rpc_active_queue);
+        }
+        {
+            std::lock_guard<std::mutex> lock(g_bootmode_mutex);
+            state(g_bootmode_initialized, g_bootmode_pool_offset, g_bootmode_addresses);
+        }
+        {
+            std::scoped_lock lock(g_tls_mutex, g_osd_mutex);
+            state(g_tls_index, g_osd_config_initialized, g_osd_config_raw, g_osd_config2_raw);
+        }
+        std::lock_guard<std::mutex> lock(g_sif_module_mutex);
+        state(g_sif_modules_by_id, g_sif_module_id_by_path, g_next_sif_module_id);
     }
 }

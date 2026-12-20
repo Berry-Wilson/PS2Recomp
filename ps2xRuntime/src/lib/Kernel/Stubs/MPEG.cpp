@@ -1,4 +1,5 @@
 #include "Common.h"
+#include "ps2x/iop/state_archive.h"
 #include "MPEG.h"
 #include "runtime/ee_scheduler.h"
 
@@ -2823,5 +2824,13 @@ namespace ps2_stubs
         std::lock_guard<std::mutex> lock(g_mpeg_stub_mutex);
         getPlaybackState(mpegAddr).imageBufferAddr = imageBufferAddr;
         setReturnS32(ctx, 0);
+    }
+
+    // A decoder's state can't be saved, so there are no save states from a movie's sceMpegCreate until
+    // its sceMpegDelete: also after the last picture the game may still be waiting on the decoder.
+    bool mpegPlaybackActive()
+    {
+        std::lock_guard<std::mutex> lock(g_mpeg_stub_mutex);
+        return !g_mpeg_stub_state.playbackByMpeg.empty() || !g_mpeg_stub_state.callbacksByMpeg.empty();
     }
 }

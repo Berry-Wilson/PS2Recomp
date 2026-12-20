@@ -1,4 +1,5 @@
 #include "Common.h"
+#include "ps2x/iop/state_archive.h"
 #include "Audio.h"
 #include "Syscalls/Helpers/State.h"
 #include "../../ps2_iop_transport.h"
@@ -743,5 +744,12 @@ namespace ps2_stubs
     void sceSynthSizerLfoTriangle(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         TODO_NAMED("sceSynthSizerLfoTriangle", rdram, ctx, runtime);
+    }
+
+    void serializeAudioState(ps2x::iop::StateArchive &state)
+    {
+        state.section("audio");
+        std::lock_guard<std::mutex> lock(g_audio_stub_mutex);
+        state(g_audio_stub_state);
     }
 }

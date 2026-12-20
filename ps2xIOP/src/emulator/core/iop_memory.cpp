@@ -1,3 +1,4 @@
+#include "ps2x/iop/state_archive.h"
 #include "iop_memory.h"
 
 #include <algorithm>
@@ -418,5 +419,12 @@ namespace ps2x::iop::detail
             result.push_back(ch);
         }
         return result;
+    }
+
+    void IopMemory::serialize(StateArchive &state)
+    {
+        state.section("iop memory");
+        state(m_ram, m_owned, m_scratch, m_hardware, m_allocations, m_heapCursor, m_interruptStatus,
+              m_interruptMask, m_interruptControl, m_dmaStart, m_spu2);
     }
 }

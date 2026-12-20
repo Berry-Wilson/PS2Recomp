@@ -6,6 +6,11 @@
 #include <deque>
 #include <vector>
 
+namespace ps2x::iop
+{
+    class StateArchive;
+}
+
 namespace ps2x::iop::detail
 {
     // SPU2 sound processor: two cores of 24 voices sharing 2 MB of sound RAM, mixed to 48 kHz
@@ -22,6 +27,7 @@ namespace ps2x::iop::detail
 
         IopSpu2();
         void reset();
+        void serialize(StateArchive &state);
 
         [[nodiscard]] uint16_t read16(uint32_t address);
         void write16(uint32_t address, uint16_t value);
@@ -111,6 +117,8 @@ namespace ps2x::iop::detail
             std::array<std::array<int32_t, 64>, 2> reverbIn{};
             std::array<std::array<int32_t, 64>, 2> reverbOut{};
             uint32_t reverbHistPos = 0;
+
+            void serialize(StateArchive &state);
         };
 
         [[nodiscard]] uint16_t &reg(uint32_t offset) { return m_regs[(offset & 0x7FFu) >> 1]; }

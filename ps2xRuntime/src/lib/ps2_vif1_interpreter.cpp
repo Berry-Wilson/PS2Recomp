@@ -1,3 +1,4 @@
+#include "ps2x/iop/state_archive.h"
 #include <cstdlib>
 #include <cstdio>
 // Based on Blackline Interactive implementation
@@ -94,6 +95,11 @@ void resetVif1DirectContinuation()
 {
     s_vif1DirectRemainQwc = 0u;
     s_vif1DirectRemainHl = false;
+}
+
+void serializeVif1Continuation(ps2x::iop::StateArchive &state)
+{
+    state(s_vif1DirectRemainQwc, s_vif1DirectRemainHl);
 }
 
 static void feedVif1Path2(PS2Memory &mem, const uint8_t *data, uint32_t qwCount, bool directHl)

@@ -11,10 +11,16 @@
 #include <functional>
 #include <mutex>
 #include <optional>
+#include <string>
 #include <thread>
 #include <unordered_map>
 #include <variant>
 #include <vector>
+
+namespace ps2x::iop
+{
+    class StateArchive;
+}
 
 // This exception is the EE equivalent of a longjmp to the dispatcher.  It is
 // not an error and must only be caught at EeScheduler::run().
@@ -406,6 +412,13 @@ private:
     [[nodiscard]] static bool eventCondition(uint32_t current, uint32_t requested, uint32_t mode);
     static int waitObjectId(const EeWaitState &wait);
     void writeGuestU32(uint32_t address, uint32_t value);
+    // Save states (runtime/save_state.h). True when a state was loaded: every reference into the old
+    // machine is then gone.
+    bool serviceSaveState();
+    [[nodiscard]] std::string saveStateBusy(bool saving);
+    [[nodiscard]] bool serializeState(ps2x::iop::StateArchive &state);
+    void serializeKernel(ps2x::iop::StateArchive &state);
+    void serializeHardware(ps2x::iop::StateArchive &state);
     void waitForEvent();
     void scheduleEvent(uint64_t deadlineCycle, std::chrono::steady_clock::time_point hostDeadline, EeEvent event);
     void updateNextDeadline();

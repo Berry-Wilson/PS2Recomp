@@ -1,5 +1,6 @@
 #include "runtime/gs/gs_pcsx2_backend.h"
 #include "runtime/ps2_memory.h"
+#include "ps2x/iop/state_archive.h"
 
 #include "../../../pcsx2-gs/ps2x_gs_api.h"
 
@@ -29,6 +30,8 @@ namespace
     std::atomic<Ps2xGsSnapshotFn> g_snapshot{nullptr};
     std::atomic<Ps2xGsSetOsdFn> g_setOsd{nullptr};
     std::atomic<Ps2xGsSetUpscaleFn> g_setUpscale{nullptr};
+    std::atomic<Ps2xGsSaveStateFn> g_saveState{nullptr};
+    std::atomic<Ps2xGsLoadStateFn> g_loadState{nullptr};
     std::atomic<float> g_upscale{1.0f};
     std::atomic<Ps2xGsSetMoviePlayingFn> g_setMoviePlaying{nullptr};
     std::atomic<bool> g_osdShown{false};
@@ -115,7 +118,12 @@ namespace
     class Pcsx2Backend final : public GSRasterBackend
     {
     public:
-        explicit Pcsx2Backend(GSRegisters &registers) : m_priv(registers) {}
+        explicit Pcsx2Backend(GSRegisters &registers) : m_priv(registers) { s_instance = this; }
+
+        static inline Pcsx2Backend *s_instance = nullptr;
+
+        // The GS itself is PCSX2's to save; here is only what follows the GIF stream.
+        void serialize(ps2x::iop::StateArchive &state) { state(m_paths, m_field); }
 
         ~Pcsx2Backend() override
         {
@@ -124,6 +132,9 @@ namespace
             g_snapshot.store(nullptr, std::memory_order_release);
             g_setOsd.store(nullptr, std::memory_order_release);
             g_setUpscale.store(nullptr, std::memory_order_release);
+            g_saveState.store(nullptr, std::memory_order_release);
+            g_loadState.store(nullptr, std::memory_order_release);
+            s_instance = nullptr;
             g_setMoviePlaying.store(nullptr, std::memory_order_release);
             closeAtExit();
         }
@@ -332,6 +343,8 @@ namespace
             g_setOverlay.store(reinterpret_cast<Ps2xGsSetOverlayFn>(get("ps2xgs_set_overlay")), std::memory_order_release);
             g_setOsd.store(reinterpret_cast<Ps2xGsSetOsdFn>(get("ps2xgs_set_osd")), std::memory_order_release);
             g_setUpscale.store(reinterpret_cast<Ps2xGsSetUpscaleFn>(get("ps2xgs_set_upscale")), std::memory_order_release);
+            g_saveState.store(reinterpret_cast<Ps2xGsSaveStateFn>(get("ps2xgs_save_state")), std::memory_order_release);
+            g_loadState.store(reinterpret_cast<Ps2xGsLoadStateFn>(get("ps2xgs_load_state")), std::memory_order_release);
             g_setMoviePlaying.store(reinterpret_cast<Ps2xGsSetMoviePlayingFn>(get("ps2xgs_set_movie_playing")), std::memory_order_release);
             std::cerr << "[pcsx2-gs] loaded " << dll.string() << std::endl;
             return true;
@@ -487,6 +500,37 @@ void ps2xPcsx2ToggleOsd()
         g_osdShown.store(show, std::memory_order_release);
         fn(show ? 1 : 0);
     }
+}
+
+bool ps2xPcsx2CanSaveState()
+{
+    return g_active.load(std::memory_order_acquire) && Pcsx2Backend::s_instance &&
+           g_saveState.load(std::memory_order_acquire) && g_loadState.load(std::memory_order_acquire);
+}
+
+void ps2xPcsx2SerializeState(ps2x::iop::StateArchive &state)
+{
+    state.section("pcsx2 gs");
+    if (!ps2xPcsx2CanSaveState())
+    {
+        state.fail();
+        return;
+    }
+    Pcsx2Backend::s_instance->serialize(state);
+    std::vector<uint8_t> gs;
+    if (!state.loading())
+    {
+        const Ps2xGsSaveStateFn save = g_saveState.load(std::memory_order_acquire);
+        const int size = save(nullptr, 0u);
+        if (size > 0)
+            gs.resize(static_cast<size_t>(size));
+        if (gs.empty() || save(gs.data(), static_cast<unsigned>(gs.size())) != size)
+            state.fail();
+    }
+    state(gs);
+    if (state.loading() && state.ok() &&
+        !g_loadState.load(std::memory_order_acquire)(gs.data(), static_cast<unsigned>(gs.size())))
+        state.fail();
 }
 
 int ps2xPcsx2NextUpscale()

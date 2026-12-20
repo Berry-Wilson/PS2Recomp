@@ -1,3 +1,4 @@
+#include "ps2x/iop/state_archive.h"
 #include "iop_module_manager.h"
 
 #include "ps2x/iop/ps2_path.h"
@@ -176,5 +177,16 @@ namespace ps2x::iop::detail
             --found->second;
         else
             m_loadedKeyReferences.erase(found);
+    }
+
+    void IopModuleManager::Record::serialize(StateArchive &state)
+    {
+        state(key, references, physical);
+    }
+
+    void IopModuleManager::serialize(StateArchive &state)
+    {
+        state.section("iop module list");
+        state(m_records, m_hleIdsByKey, m_loadedKeyReferences, m_nextHleId);
     }
 }

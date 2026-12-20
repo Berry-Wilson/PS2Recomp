@@ -345,6 +345,9 @@ struct SifModuleRecord
     std::string pathKey;
     uint32_t refCount = 0;
     bool loaded = false;
+
+    template <typename Archive>
+    void serialize(Archive &state) { state(id, path, pathKey, refCount, loaded); }
 };
 
 inline std::mutex g_sif_module_mutex;

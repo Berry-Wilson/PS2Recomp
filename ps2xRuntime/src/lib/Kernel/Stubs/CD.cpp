@@ -1,4 +1,5 @@
 #include "Common.h"
+#include "ps2x/iop/state_archive.h"
 #include "CD.h"
 #include "MPEG.h"
 #include "runtime/ee_scheduler.h"
@@ -1008,5 +1009,38 @@ namespace ps2_stubs
             *status = 0;
         }
         setReturnS32(ctx, 1);
+    }
+
+    // Save states (EeScheduler::serializeState).
+    void serializeCdState(ps2x::iop::StateArchive &state)
+    {
+        state.section("cd");
+        state(g_cdStreamTiming, g_nextPseudoLbn, g_lastCdError, g_cdMode, g_cdStreamingLbn, g_cdStreamingEndLbn,
+              g_cdInitialized);
+        // The sector numbers handed out so far, which the game remembers. Host paths are stored under
+        // the disc's folder, so the folder may move.
+        struct File
+        {
+            std::string key, path;
+            uint32_t sizeBytes = 0, baseLbn = 0, sectors = 0;
+            void serialize(ps2x::iop::StateArchive &out) { out(key, path, sizeBytes, baseLbn, sectors); }
+        };
+        const std::filesystem::path root = getCdRootPath();
+        std::vector<File> files;
+        for (const auto &[key, entry] : g_cdFilesByKey)
+            files.push_back({key, entry.hostPath.lexically_relative(root).generic_string(), entry.sizeBytes, entry.baseLbn, entry.sectors});
+        state(files);
+        if (!state.loading())
+            return;
+        g_cdFilesByKey.clear();
+        for (const File &file : files)
+        {
+            CdFileEntry entry;
+            entry.hostPath = root / file.path;
+            entry.sizeBytes = file.sizeBytes;
+            entry.baseLbn = file.baseLbn;
+            entry.sectors = file.sectors;
+            g_cdFilesByKey.emplace(file.key, std::move(entry));
+        }
     }
 }

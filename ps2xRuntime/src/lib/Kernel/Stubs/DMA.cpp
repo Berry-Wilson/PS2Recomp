@@ -1,4 +1,5 @@
 #include "Common.h"
+#include "ps2x/iop/state_archive.h"
 #include "DMA.h"
 
 namespace ps2_stubs
@@ -232,5 +233,12 @@ namespace ps2_stubs
     void sceDmaWatch(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         TODO_NAMED("sceDmaWatch", rdram, ctx, runtime);
+    }
+
+    void serializeDmaState(ps2x::iop::StateArchive &state)
+    {
+        state.section("dma");
+        std::lock_guard<std::mutex> lock(g_dmaEnvMutex);
+        state(g_dmaCurrentEnv);
     }
 }

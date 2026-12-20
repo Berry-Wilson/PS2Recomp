@@ -6,6 +6,11 @@
 
 struct GSRegisters;
 
+namespace ps2x::iop
+{
+    class StateArchive;
+}
+
 // PCSX2's GS, built as ps2x-gs.dll (ps2xRuntime/pcsx2-gs), draws the picture into a child of the
 // game window with its own swapchain (DirectX 11/12, Vulkan, OpenGL or its software renderer), at
 // an upscaled internal resolution. It receives the raw GIF stream and, at each vsync, the
@@ -28,6 +33,12 @@ float ps2xOutputAspect();
 // Shows or hides PCSX2's statistics overlay (PS2X_PCSX2_OSD=1 shows it from the start). Does
 // nothing unless PCSX2's GS is running.
 void ps2xPcsx2ToggleOsd();
+
+// Whether the running GS can save and load its state (ps2x-gs.dll has the functions since save states
+// were added).
+bool ps2xPcsx2CanSaveState();
+// The graphics memory and registers, for a save state. Waits for the GS thread.
+void ps2xPcsx2SerializeState(ps2x::iop::StateArchive &state);
 
 // Changes to the next internal resolution, 1x to 8x and then 1x again, and returns it. Returns 0
 // (and does nothing) unless PCSX2's GS is running.

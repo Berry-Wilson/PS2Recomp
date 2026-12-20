@@ -1,3 +1,4 @@
+#include "ps2x/iop/state_archive.h"
 #include "iop_ioman.h"
 
 #include "iop_cdvd.h"
@@ -154,5 +155,16 @@ namespace ps2x::iop::detail
             m_memory.write32(buffer, value);
         cpu.gpr[2] = 0u;
         return true;
+    }
+
+    void IopIoman::Device::serialize(StateArchive &state)
+    {
+        state(address, gp, name);
+    }
+
+    void IopIoman::serialize(StateArchive &state)
+    {
+        state.section("iop devices");
+        state(m_devices);
     }
 }

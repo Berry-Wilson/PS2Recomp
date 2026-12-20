@@ -6,6 +6,11 @@
 #include <cstdint>
 #include <map>
 
+namespace ps2x::iop
+{
+    class StateArchive;
+}
+
 namespace ps2x::iop::detail
 {
     class IopMemory;
@@ -49,6 +54,7 @@ namespace ps2x::iop::detail
         explicit IopKernel(IopMemory &memory) noexcept;
 
         void reset();
+        void serialize(StateArchive &state);
 
         [[nodiscard]] bool dispatchThreadImport(uint16_t ordinal, IopCpuState &cpu, uint64_t currentCycle);
         [[nodiscard]] bool dispatchSemaphoreImport(uint16_t ordinal, IopCpuState &cpu);

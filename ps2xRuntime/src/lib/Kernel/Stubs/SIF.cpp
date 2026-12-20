@@ -1,4 +1,5 @@
 #include "Common.h"
+#include "ps2x/iop/state_archive.h"
 #include "SIF.h"
 #include "../Syscalls/RPC.h"
 #include "../../ps2_iop_transport.h"
@@ -843,5 +844,13 @@ namespace ps2_stubs
     void sceSifWriteBackDCache(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         setReturnS32(ctx, 0);
+    }
+
+    void serializeSifState(ps2x::iop::StateArchive &state)
+    {
+        state.section("sif");
+        std::scoped_lock lock(g_sifDmaTransferMutex, g_sifCmdStateMutex);
+        state(g_nextSifDmaTransferId, g_sifRegs, g_sifSregs, g_sifCmdHandlers, g_sifCmdBuffer, g_sifSysCmdBuffer,
+              g_sifCmdInitialized);
     }
 }

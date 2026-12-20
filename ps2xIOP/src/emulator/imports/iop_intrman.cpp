@@ -1,3 +1,4 @@
+#include "ps2x/iop/state_archive.h"
 #include "iop_intrman.h"
 
 #include "../core/iop_cpu.h"
@@ -109,5 +110,11 @@ namespace ps2x::iop::detail
                                                       handler->second.gp,
                                                       100000u);
         return true;
+    }
+
+    void IopIntrman::serialize(StateArchive &state)
+    {
+        state.section("iop interrupts");
+        state(m_handlers, m_enabled);
     }
 }

@@ -1,3 +1,4 @@
+#include "ps2x/iop/state_archive.h"
 #include "iop_rpc.h"
 
 #include "../core/iop_cpu.h"
@@ -345,5 +346,11 @@ namespace ps2x::iop::detail
     {
         const auto server = m_servers.find(sid);
         return server != m_servers.end() && server->second.function != 0u;
+    }
+
+    void IopRpcBridge::serialize(StateArchive &state)
+    {
+        state.section("iop rpc");
+        state(m_servers, m_nextDmaId, m_sifInitialized);
     }
 }

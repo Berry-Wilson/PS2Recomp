@@ -1,3 +1,4 @@
+#include "ps2x/iop/state_archive.h"
 #include "iop_kernel.h"
 
 #include "iop_memory.h"
@@ -764,6 +765,22 @@ namespace ps2x::iop::detail
                 m_deadThreadsPending = true;
                 ++m_threadSetGeneration;
             }
+        }
+    }
+
+    void IopKernel::serialize(StateArchive &state)
+    {
+        state.section("iop kernel");
+        int current = m_currentThread ? m_currentThread->id : 0;
+        state(m_threads, m_semaphores, m_eventFlags, m_nextThreadId, m_nextSemaphoreId, m_nextEventFlagId,
+              m_deadThreadsPending, current);
+        if (state.loading())
+        {
+            const auto it = m_threads.find(current);
+            m_currentThread = it == m_threads.end() ? nullptr : &it->second;
+            // Anything remembered about the old threads is out of date.
+            ++m_readyEvents;
+            ++m_threadSetGeneration;
         }
     }
 }

@@ -1,3 +1,4 @@
+#include "ps2x/iop/state_archive.h"
 #include "iop_timrman.h"
 
 #include "../core/iop_cpu.h"
@@ -472,5 +473,11 @@ namespace ps2x::iop::detail
             next = std::min(next, timer.overflowCycle);
         }
         return next;
+    }
+
+    void IopTimrman::serialize(StateArchive &state)
+    {
+        state.section("iop timers");
+        state(m_timers, m_holdMode);
     }
 }

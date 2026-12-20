@@ -20,6 +20,8 @@ static bool g_pcsx2Requested = false;
 #include "ps2_iop_host.h"
 #include "ps2x/iop/iop_subsystem.h"
 #include "ps2x/iop/spu2_output.h"
+#include "ps2x/iop/state_archive.h"
+#include "runtime/save_state.h"
 
 #include <filesystem>
 #include <functional>
@@ -978,6 +980,33 @@ namespace
     for (const auto &[commandId, packet] : commands)
         host.sendSifCommand(commandId, packet.data(), packet.size());
 }
+}
+
+// Brings the IOP up to the EE's time, for a save state. False when that made it send the EE something:
+// the machine is only at rest once the EE has dealt with it.
+bool ps2IopSettle(ps2x::iop::IopSubsystem &iop, PS2IopHostAdapter &host)
+{
+    {
+        std::lock_guard<std::recursive_mutex> iopLock(g_iopWorker.iopMutex);
+        catchUpIopLocked(iop);
+    }
+    if (!g_iopWorker.hasSifCommands.load(std::memory_order_acquire))
+        return true;
+    deliverQueuedIopSifCommands(host);
+    return false;
+}
+
+void ps2IopSerialize(ps2x::iop::IopSubsystem &iop, ps2x::iop::StateArchive &state)
+{
+    std::lock_guard<std::recursive_mutex> iopLock(g_iopWorker.iopMutex);
+    iop.serialize(state);
+    if (!state.loading())
+        return;
+    t_unpublishedIopCycles = 0u;
+    g_iopWorker.credit.store(0u, std::memory_order_release);
+    std::lock_guard<std::mutex> lock(g_iopWorker.sifMutex);
+    g_iopWorker.sifCommands.clear();
+    g_iopWorker.hasSifCommands.store(false, std::memory_order_release);
 }
 
 ps2x::iop::ModuleLoadResult PS2Runtime::loadIopModule(std::string_view path, const void *arguments, uint32_t argumentSize)
@@ -2895,6 +2924,7 @@ void PS2Runtime::run()
 
     HotkeyNotice notice;
     int volumePercent = 100;
+    int stateSlot = 1;
     uint64_t tick = 0;
     while (!isStopRequested() && !gameThreadFinished.load(std::memory_order_acquire))
     {
@@ -2980,6 +3010,17 @@ void PS2Runtime::run()
             if (IsKeyPressed(KEY_F3))
                 s_showFps = !s_showFps;
             const double now = GetTime();
+            // A loaded save state sets the tick to another time: measure from there.
+            static uint64_t s_lastTick = s_tickStart;
+            if (const uint64_t tick = m_eeScheduler->currentVSyncTick(); tick != s_lastTick)
+            {
+                if (tick < s_lastTick || tick - s_lastTick > 120u)
+                {
+                    s_tickStart = tick;
+                    s_windowStart = now;
+                }
+                s_lastTick = tick;
+            }
             // PS2X_FPS_LOG=1: log the game speed of every half second to stderr (for speed checks):
             // guest VSyncs per second, display-buffer flips per second (the game's own frame rate,
             // as seen by this loop) and the longest gap between two passes of this loop.
@@ -3062,6 +3103,18 @@ void PS2Runtime::run()
                 notice.show(TextFormat("Internal resolution %dx", upscale));
         }
 #endif
+        // F6 saves a state to the current slot, F7 picks the next slot and F8 loads from it.
+        if (IsKeyPressed(KEY_F6))
+            ps2x::save_state::request(ps2x::save_state::Request::Save, stateSlot);
+        if (IsKeyPressed(KEY_F7))
+        {
+            stateSlot = stateSlot % ps2x::save_state::kSlotCount + 1;
+            notice.show(ps2x::save_state::describeSlot(stateSlot).c_str());
+        }
+        if (IsKeyPressed(KEY_F8))
+            ps2x::save_state::request(ps2x::save_state::Request::Load, stateSlot);
+        if (std::string message; ps2x::save_state::takeMessage(message))
+            notice.show(message.c_str());
         // F9 and F10: volume down and up by 10%.
         if (IsKeyPressed(KEY_F9) || IsKeyPressed(KEY_F10))
         {
@@ -3093,6 +3146,7 @@ void PS2Runtime::run()
     {
         gameThread.join();
     }
+    ps2x::save_state::finishWriting();
 
     if (m_debugUiInitialized && m_debugUiShutdownCallback)
     {

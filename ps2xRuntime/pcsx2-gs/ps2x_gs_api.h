@@ -44,6 +44,8 @@ typedef void (*Ps2xGsSetOverlayFn)(unsigned line, const char *text, unsigned rgb
 typedef void (*Ps2xGsSetSoftwareRenderingFn)(int software);
 typedef void (*Ps2xGsSetMoviePlayingFn)(int playing);
 typedef void (*Ps2xGsSetOsdFn)(int show);
+typedef int (*Ps2xGsSaveStateFn)(void *data, unsigned capacity);
+typedef int (*Ps2xGsLoadStateFn)(const void *data, unsigned size);
 
 // Returns 1 on success.
 // int ps2xgs_open(const Ps2xGsConfig *config);
@@ -71,6 +73,12 @@ typedef void (*Ps2xGsSetOsdFn)(int show);
 // void ps2xgs_set_movie_playing(int playing);
 // Shows or hides PCSX2's statistics overlay while running (Ps2xGsConfig.osd is how it starts).
 // void ps2xgs_set_osd(int show);
+// Writes the GS's state (registers and the 4 MB of graphics memory, with what the video card has drawn
+// read back into it) to data, after everything sent so far, and returns its size; 0 on failure or when
+// capacity is too small. With null data: the size needed. Waits for the GS thread.
+// int ps2xgs_save_state(void *data, unsigned capacity);
+// Replaces the GS's state with one from ps2xgs_save_state. Returns 1 on success. Waits for the GS thread.
+// int ps2xgs_load_state(const void *data, unsigned size);
 
 #ifdef __cplusplus
 }

@@ -1,4 +1,5 @@
 #include "Common.h"
+#include "ps2x/iop/state_archive.h"
 #include "MemoryCard.h"
 
 namespace ps2_stubs
@@ -1528,5 +1529,21 @@ namespace ps2_stubs
     void mcWriteStartSaveFile(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
     {
         setReturnS32(ctx, 1);
+    }
+
+    // The cards themselves are files on the host and not part of a save state.
+    void serializeMemoryCardState(ps2x::iop::StateArchive &state)
+    {
+        state.section("memory card");
+        std::lock_guard<std::mutex> lock(g_mcStateMutex);
+        state(g_mcNextFd, g_mcLastCmd, g_mcCommandPending, g_mcLastResult, g_cvMcFileCursor);
+        for (McPortState &port : g_mcPorts)
+            state(port.currentDir, port.formatted);
+    }
+
+    bool memoryCardBusy()
+    {
+        std::lock_guard<std::mutex> lock(g_mcStateMutex);
+        return g_mcCommandPending || !g_mcFiles.empty();
     }
 }

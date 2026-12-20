@@ -1,3 +1,4 @@
+#include "ps2x/iop/state_archive.h"
 #include "iop_emulator.h"
 #include "imports/iop_cdvd.h"
 #include "core/iop_cpu.h"
@@ -140,6 +141,8 @@ namespace ps2x::iop::detail
             uint32_t entry = 0;
             uint32_t gp = 0;
             bool resident = false;
+
+            void serialize(StateArchive &state) { state(id, path, name, base, size, entry, gp, resident); }
         };
 
         struct GuestCallback
@@ -206,6 +209,36 @@ namespace ps2x::iop::detail
             secrMcCommandHandler = {};
             secrMcDevIdHandler = {};
             checkKelfPathCallback = {};
+        }
+
+        // Between runs, when no guest code is on the call stack.
+        void serialize(StateArchive &state)
+        {
+            state.section("iop");
+            state(memory, kernel, cdvd, rpc, intrman, timrman, ioman, imports, modules, pendingDmaInterrupts,
+                  nextDmaDue, pendingGuestCallbacks, nextModuleId, moduleCursor, totalCycles, scheduledCycles,
+                  totalInstructions, eeCycleCarry, secrMcCommandHandler, secrMcDevIdHandler, checkKelfPathCallback);
+
+            // Compiled code is found again by where it was and by what is there now.
+            std::vector<std::pair<uint32_t, uint32_t>> compiled;
+            for (const ActiveCompiledModule &module : activeCompiled)
+                compiled.emplace_back(module.begin, module.end);
+            state(compiled);
+            if (!state.loading())
+                return;
+            invalidateScheduleDecision();
+            activeCompiled.clear();
+            if (!state.ok() || !g_iopCompiledEnabled)
+                return;
+            const uint8_t *ram = memory.ram().data();
+            for (const auto &[begin, end] : compiled)
+                for (const auto &reg : registeredIopModules())
+                    if (reg.base == begin && reg.base + reg.textSize == end && end <= IopMemory::RamSize &&
+                        hashIopCode(ram + begin, reg.textSize) == reg.hash)
+                    {
+                        activeCompiled.push_back({begin, end, reg.fn});
+                        break;
+                    }
         }
 
         uint8_t read8(uint32_t address) const
@@ -1180,4 +1213,8 @@ namespace ps2x::iop::detail
         return static_cast<uint32_t>(m_impl->rpc.serverCount());
     }
 
+    void IopEmulator::serialize(StateArchive &state)
+    {
+        m_impl->serialize(state);
+    }
 }

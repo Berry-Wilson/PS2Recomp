@@ -1,4 +1,5 @@
 #include "Common.h"
+#include "ps2x/iop/state_archive.h"
 #include "LibC.h"
 #include "ps2_log.h"
 
@@ -1181,4 +1182,9 @@ namespace ps2_stubs
         setReturnU64(ctx, static_cast<uint64_t>(num / den));
     }
 
+    bool libcFilesOpen()
+    {
+        std::lock_guard<std::mutex> lock(g_file_mutex);
+        return !g_file_map.empty();
+    }
 }

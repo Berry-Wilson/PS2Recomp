@@ -11,6 +11,11 @@
 #include <unordered_map>
 #include <vector>
 
+namespace ps2x::iop
+{
+    class StateArchive;
+}
+
 namespace ps2x::iop::detail
 {
     class IopMemory
@@ -43,6 +48,7 @@ namespace ps2x::iop::detail
         IopMemory();
 
         void reset();
+        void serialize(StateArchive &state);
 
         [[nodiscard]] uint8_t read8(uint32_t address) const;
         [[nodiscard]] uint16_t read16(uint32_t address) const;

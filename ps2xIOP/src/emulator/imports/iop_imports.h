@@ -9,6 +9,11 @@
 #include <unordered_map>
 #include <vector>
 
+namespace ps2x::iop
+{
+    class StateArchive;
+}
+
 namespace ps2x::iop::detail
 {
     class IopMemory;
@@ -26,6 +31,7 @@ namespace ps2x::iop::detail
         explicit IopImportRegistry(IopMemory &memory) noexcept;
 
         void reset();
+        void serialize(StateArchive &state);
         [[nodiscard]] std::optional<IopImportCall> decode(uint32_t pc) const;
         [[nodiscard]] bool registerExportTable(uint32_t address);
         [[nodiscard]] bool releaseExportTable(uint32_t address);
@@ -41,6 +47,8 @@ namespace ps2x::iop::detail
             uint16_t version = 0;
             std::string name;
             std::vector<uint32_t> functions;
+
+            void serialize(StateArchive &state);
         };
 
         [[nodiscard]] const ExportLibrary *findLibrary(std::string_view name, std::optional<uint16_t> version) const;

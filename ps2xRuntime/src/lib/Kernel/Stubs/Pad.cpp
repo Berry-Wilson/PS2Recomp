@@ -1,4 +1,5 @@
 #include "Common.h"
+#include "ps2x/iop/state_archive.h"
 #include "Pad.h"
 #include <chrono>
 #include <cstdio>
@@ -990,5 +991,12 @@ namespace ps2_stubs
         std::lock_guard<std::mutex> lock(g_padOverrideMutex);
         g_padOverrideEnabled = false;
         g_padOverrideState = PadInputState{};
+    }
+
+    void serializePadState(ps2x::iop::StateArchive &state)
+    {
+        state.section("pad");
+        std::lock_guard<std::mutex> lock(g_padStateMutex);
+        state(g_padPorts);
     }
 }

@@ -1,3 +1,4 @@
+#include "ps2x/iop/state_archive.h"
 #include "iop_imports.h"
 
 #include "../core/iop_memory.h"
@@ -213,5 +214,18 @@ namespace ps2x::iop::detail
             else
                 ++library;
         }
+    }
+
+    void IopImportRegistry::ExportLibrary::serialize(StateArchive &state)
+    {
+        state(tableAddress, version, name, functions);
+    }
+
+    void IopImportRegistry::serialize(StateArchive &state)
+    {
+        state.section("iop exports");
+        state(m_libraries);
+        if (state.loading())
+            m_stubCache.clear();
     }
 }

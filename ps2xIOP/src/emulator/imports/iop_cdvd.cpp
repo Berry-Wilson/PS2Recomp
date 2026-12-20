@@ -1,3 +1,4 @@
+#include "ps2x/iop/state_archive.h"
 #include "iop_cdvd.h"
 
 #include "../core/iop_cpu.h"
@@ -204,6 +205,17 @@ namespace ps2x::iop::detail
             imageHandle = 0u;
             openFiles.clear();
             nextFileDescriptor = 1;
+        }
+
+        void serialize(StateArchive &state)
+        {
+            state.section("iop cdvd");
+            bool discIndexed = virtualIsoBuilt;
+            state(callback, completionCallback, initialized, mediaMode, currentLsn, lastError, streamFlag,
+                  lastReadTimeout, interruptEventFlagId, openFiles, nextFileDescriptor, discIndexed);
+            // The disc's index is not saved: the same files give the same one.
+            if (state.loading() && discIndexed)
+                (void)buildVirtualIso();
         }
 
         bool dispatchImport(uint16_t ordinal, IopCpuState &cpu)
@@ -864,5 +876,10 @@ namespace ps2x::iop::detail
     uint32_t IopCdvd::errorCode() const noexcept
     {
         return m_impl->errorCode();
+    }
+
+    void IopCdvd::serialize(StateArchive &state)
+    {
+        m_impl->serialize(state);
     }
 }

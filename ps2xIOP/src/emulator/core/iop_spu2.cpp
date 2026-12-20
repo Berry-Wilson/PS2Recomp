@@ -1,3 +1,4 @@
+#include "ps2x/iop/state_archive.h"
 #include "iop_spu2.h"
 
 #include "ps2x/iop/spu2_output.h"
@@ -978,5 +979,17 @@ namespace ps2x::iop::detail
         core.tsa = (core.tsa + halfwords) & kAddressMask;
         setAddressPair(base + kTsa, core.tsa);
         return std::max<uint64_t>(halfwords, 64u);
+    }
+
+    void IopSpu2::Core::serialize(StateArchive &state)
+    {
+        state(voices, endx, statx, tsa, irqPending, noiseCounter, noiseLevel, mvolX, mvolSweep, mvolSweepReg,
+              memInPos, out, memIn, dmaEnd, dmaAuto, reverbPos, reverbPhase, reverbIn, reverbOut, reverbHistPos);
+    }
+
+    void IopSpu2::serialize(StateArchive &state)
+    {
+        state.section("spu2");
+        state(m_ram, m_regs, m_cores, m_cycle, m_cycleValid, m_irq);
     }
 }
