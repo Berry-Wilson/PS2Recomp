@@ -239,6 +239,59 @@ namespace
         runtime->requestStop();
     }
 
+    constexpr uint32_t kMpegRefuseMainPc = 0x00125000u;
+    constexpr uint32_t kMpegRefuseReturnPc = 0x00125010u;
+    constexpr uint32_t kMpegRefuseVideoPc = 0x00125100u;
+    constexpr uint32_t kMpegRefuseAudioPc = 0x00125200u;
+    constexpr uint32_t kMpegRefuseMpeg = 0x00123000u;
+    constexpr uint32_t kMpegRefuseRing = 0x00128000u;
+    constexpr uint32_t kMpegRefuseRingSize = 0x400u;
+    uint32_t gMpegRefuseOffset = 0u;
+    uint32_t gMpegRefuseAvailable = 0u;
+    uint32_t gMpegRefuseAudioCalls = 0u;
+    std::string gMpegRefuseOrder;        // callbacks in order; lower case is a refused one
+    std::vector<int32_t> gMpegRefuseConsumed;
+
+    void testMpegRefuseVideo(uint8_t *, R5900Context *ctx, PS2Runtime *)
+    {
+        gMpegRefuseOrder += 'V';
+        setRegU32(*ctx, 2, 0u); // ignored for video
+        ctx->pc = 0u;
+    }
+
+    void testMpegRefuseAudio(uint8_t *, R5900Context *ctx, PS2Runtime *)
+    {
+        const bool accept = ++gMpegRefuseAudioCalls != 2u; // the second offer finds no room
+        gMpegRefuseOrder += accept ? 'A' : 'a';
+        setRegU32(*ctx, 2, accept ? 1u : 0u);
+        ctx->pc = 0u;
+    }
+
+    void testMpegRefuseMain(uint8_t *rdram, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        setRegU32(*ctx, 4, kMpegRefuseMpeg);
+        setRegU32(*ctx, 5, kMpegRefuseRing + gMpegRefuseOffset);
+        setRegU32(*ctx, 6, gMpegRefuseAvailable);
+        setRegU32(*ctx, 7, kMpegRefuseRing);
+        setRegU32(*ctx, 8, kMpegRefuseRingSize);
+        ctx->pc = kMpegRefuseReturnPc;
+        ps2_stubs::sceMpegDemuxPssRing(rdram, ctx, runtime);
+    }
+
+    void testMpegRefuseReturn(uint8_t *, R5900Context *ctx, PS2Runtime *runtime)
+    {
+        const int32_t consumed = getRegS32(*ctx, 2);
+        gMpegRefuseConsumed.push_back(consumed);
+        gMpegRefuseOffset += static_cast<uint32_t>(consumed);
+        gMpegRefuseAvailable -= static_cast<uint32_t>(consumed);
+        ctx->pc = kMpegRefuseMainPc;
+        if (gMpegRefuseConsumed.size() >= 3u)
+        {
+            ctx->pc = 0u;
+            runtime->requestStop();
+        }
+    }
+
     void testStopAfterMpegCallback(uint8_t *, R5900Context *ctx, PS2Runtime *runtime)
     {
         ctx->pc = 0u;
@@ -744,6 +797,52 @@ void register_ps2_runtime_expansion_tests()
                      "new MPEG create should allow callbacks for the next stream");
 
             runtime.requestStop();
+        });
+
+        tc.Run("sceMpegDemuxPssRing offers a refused audio packet again", [](TestCase &t)
+        {
+            PS2Runtime runtime;
+            std::vector<uint8_t> rdram(PS2_RAM_SIZE, 0u);
+            ps2_stubs::resetMpegStubState();
+            runtime.registerFunction(kMpegRefuseMainPc, &testMpegRefuseMain);
+            runtime.registerFunction(kMpegRefuseReturnPc, &testMpegRefuseReturn);
+            runtime.registerFunction(kMpegRefuseVideoPc, &testMpegRefuseVideo);
+            runtime.registerFunction(kMpegRefuseAudioPc, &testMpegRefuseAudio);
+            for (const auto &[type, func] : {std::pair{0u, kMpegRefuseVideoPc}, std::pair{2u, kMpegRefuseAudioPc}})
+            {
+                R5900Context addCtx{};
+                setRegU32(addCtx, 4, kMpegRefuseMpeg);
+                setRegU32(addCtx, 5, type);
+                setRegU32(addCtx, 7, func);
+                setRegU32(addCtx, 8, 1u);
+                ps2_stubs::sceMpegAddStrCallback(rdram.data(), &addCtx, &runtime);
+            }
+
+            // Audio, audio (refused once), video, audio, then the start of an incomplete packet.
+            std::vector<uint8_t> stream;
+            for (const uint8_t id : {0xBDu, 0xBDu, 0xE0u, 0xBDu})
+            {
+                stream.insert(stream.end(), {0u, 0u, 1u, id, 0u, 11u, 0x80u, 0u, 0u, 1u, 2u, 3u, 4u, 5u, 6u, 7u, 8u});
+            }
+            constexpr int32_t kPacket = 17;
+            stream.insert(stream.end(), {0u, 0u, 1u, 0xBDu, 0u, 11u, 0x80u});
+            std::memcpy(rdram.data() + kMpegRefuseRing, stream.data(), stream.size());
+
+            gMpegRefuseOffset = 0u;
+            gMpegRefuseAvailable = static_cast<uint32_t>(stream.size());
+            gMpegRefuseAudioCalls = 0u;
+            gMpegRefuseOrder.clear();
+            gMpegRefuseConsumed.clear();
+            R5900Context mainCtx{};
+            mainCtx.pc = kMpegRefuseMainPc;
+            runtime.eeScheduler().reset(rdram.data(), mainCtx);
+            runtime.eeScheduler().run();
+
+            t.Equals(gMpegRefuseConsumed.size(), size_t{3}, "three demux calls should return");
+            t.Equals(gMpegRefuseConsumed[0], kPacket, "the first call should stop at the refused packet");
+            t.Equals(gMpegRefuseConsumed[1], 3 * kPacket, "the second call should take the rest of the whole packets");
+            t.Equals(gMpegRefuseConsumed[2], 0, "an incomplete packet should stay with the guest");
+            t.IsTrue(gMpegRefuseOrder == "AaAVA", "every packet should be delivered once, in order");
         });
 
         tc.Run("sceMpegGetPicture blocks as a typed scheduler wait and resumes on EOF", [](TestCase &t)
