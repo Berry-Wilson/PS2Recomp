@@ -51,7 +51,8 @@ namespace
     std::unordered_map<std::string, std::unique_ptr<CdOverlay>> g_cdOverlays;
     std::mutex g_cdOverlaysMutex;
 
-    const CdOverlay *loadCdOverlay(const std::filesystem::path &path, uint64_t diskSize);
+    const CdOverlay *loadCdOverlay(const std::filesystem::path &path, uint64_t diskSize, bool japanese);
+    std::filesystem::path japaneseCdFile(const std::filesystem::path &usaPath);
 
     std::string toLowerAscii(std::string value)
     {
@@ -403,13 +404,16 @@ namespace
             }
         }
 
+        const std::filesystem::path japanese = japaneseCdFile(path);
+        if (!japanese.empty())
+            path = japanese;
         uint64_t sizeBytes = std::filesystem::file_size(path, ec);
         if (ec)
         {
             g_lastCdError = -1;
             return false;
         }
-        if (const CdOverlay *overlay = loadCdOverlay(path, sizeBytes))
+        if (const CdOverlay *overlay = loadCdOverlay(path, sizeBytes, !japanese.empty()))
             sizeBytes = overlay->virtualSize;
 
         CdFileEntry entry;
@@ -425,9 +429,41 @@ namespace
         return true;
     }
 
+    // PS2X_VOICES=japanese: the voices, the talking portraits' clips, the sound banks and the movies
+    // are read from the player's Japanese disc (SLPM-65266), which tools/japanese.py copies to
+    // japanese/ in the game's folder under that disc's own names. Its files hold the same entries
+    // as the USA disc's, in the same order, so the USA program finds what it asks for.
+    std::filesystem::path japaneseCdFile(const std::filesystem::path &usaPath)
+    {
+        static const std::pair<const char *, const char *> kNames[] = {
+            {"faceuc.bin", "FACE.BIN"},     {"voiceuc.bin", "VOICE.BIN"},     {"sndimguc.bin", "SNDIMAGE.BIN"},
+            {"movie0uc.bin", "MOVIE0JP.BIN"}, {"movie1uc.bin", "MOVIE1JP.BIN"}};
+        const char *voices = std::getenv("PS2X_VOICES");
+        if (!voices || toLowerAscii(voices) != "japanese")
+            return {};
+        const std::string leaf = toLowerAscii(usaPath.filename().string());
+        for (const auto &[usa, japanese] : kNames)
+        {
+            if (leaf != usa)
+                continue;
+            const std::filesystem::path path = getCdRootPath() / "japanese" / japanese;
+            std::error_code ec;
+            if (std::filesystem::is_regular_file(path, ec))
+            {
+                std::cout << "[cd] " << usaPath.filename().string() << " from the Japanese disc's " << japanese << std::endl;
+                return path;
+            }
+            std::cerr << "[cd] " << path.string() << " is missing: " << usaPath.filename().string()
+                      << " is read from the USA disc" << std::endl;
+        }
+        return {};
+    }
+
     // PS2X_LANGUAGE=<name>: a disc file is read through languages/<name>/<file>.ovl in the game's
     // folder when that exists. An overlay made from a different copy of the file is ignored.
-    const CdOverlay *loadCdOverlay(const std::filesystem::path &path, uint64_t diskSize)
+    // A file of the Japanese disc is read through japanese/<name>/<file>.ovl (eng for English),
+    // which puts that language's subtitles in its movie archives.
+    const CdOverlay *loadCdOverlay(const std::filesystem::path &path, uint64_t diskSize, bool japanese)
     {
         const std::string key = path.string();
         std::lock_guard<std::mutex> lock(g_cdOverlaysMutex);
@@ -437,10 +473,20 @@ namespace
 
         const char *language = std::getenv("PS2X_LANGUAGE");
         if (!language || !language[0])
-            return nullptr;
-        const std::filesystem::path overlayPath =
-            getCdRootPath() / "languages" / language / (path.filename().string() + ".ovl");
+        {
+            if (!japanese)
+                return nullptr;
+            language = "eng";
+        }
+        std::filesystem::path overlayPath =
+            getCdRootPath() / (japanese ? "japanese" : "languages") / language / (path.filename().string() + ".ovl");
         std::error_code ec;
+        if (japanese && !std::filesystem::is_regular_file(overlayPath, ec))
+        {
+            // Without that language's subtitles there, English ones rather than the Japanese disc's.
+            language = "eng";
+            overlayPath = getCdRootPath() / "japanese" / language / (path.filename().string() + ".ovl");
+        }
         if (!std::filesystem::is_regular_file(overlayPath, ec))
             return nullptr;
 
