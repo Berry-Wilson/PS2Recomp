@@ -1230,7 +1230,23 @@ bool PS2Runtime::initialize(const char *title)
         if (ps2xOutputAspect() > 0.0f)
             windowWidth = static_cast<int>(HOST_WINDOW_HEIGHT * ps2xOutputAspect() + 0.5f);
 #endif
-        InitWindow(windowWidth, HOST_WINDOW_HEIGHT, title);
+        int windowHeight = HOST_WINDOW_HEIGHT;
+        // PS2X_WINDOW_SIZE=1280x720: the size the window opens at. It can still be resized.
+        if (const char *size = std::getenv("PS2X_WINDOW_SIZE"); size && size[0])
+        {
+            int w = 0, h = 0;
+            char extra = 0;
+            if (std::sscanf(size, "%dx%d%c", &w, &h, &extra) == 2 && w > 0 && h > 0)
+            {
+                windowWidth = w;
+                windowHeight = h;
+            }
+            else
+            {
+                std::cerr << "Ignoring PS2X_WINDOW_SIZE=" << size << ", it must look like 1280x720" << std::endl;
+            }
+        }
+        InitWindow(windowWidth, windowHeight, title);
         // PS2X_FULLSCREEN=1 starts in borderless full screen on the window's monitor; F11 toggles it.
         if (const char *fullscreen = std::getenv("PS2X_FULLSCREEN"); fullscreen && fullscreen[0] == '1')
             ToggleBorderlessWindowed();
