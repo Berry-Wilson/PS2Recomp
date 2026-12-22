@@ -501,6 +501,9 @@ namespace ps2_stubs
             bool videoDrained = false;
             bool streamEnded = false;
             bool decoderFailed = false;
+            // This handle took data from the CD stream whose EOF has been reached. Until a new
+            // stream starts, whatever the game demuxes into it is that stream's stale ring data.
+            bool cdStreamEofReached = false;
             // Stream type of each audio substream in private stream 1, by its substream byte, from
             // the SShd header at the start of that substream (see audioStreamType).
             std::array<uint8_t, 256> audioSubstreamType{};
@@ -1446,6 +1449,10 @@ namespace ps2_stubs
             for (auto &[mpegAddr, playback] : g_mpeg_stub_state.playbackByMpeg)
             {
                 completedMpegIds.push_back(mpegAddr);
+                if (playback.sawInput && playback.cdStreamGeneration == g_mpeg_stub_state.cdStreamGeneration)
+                {
+                    playback.cdStreamEofReached = true;
+                }
                 if (!playback.sawInput || playback.streamEnded)
                 {
                     continue;
@@ -2700,10 +2707,15 @@ namespace ps2_stubs
             std::lock_guard<std::mutex> lock(g_mpeg_stub_mutex);
             MpegPlaybackState &playback = getPlaybackState(param_1);
             MpegPlaybackState resetState = makeFreshPlaybackStatePreservingConfig(playback);
-            if (playback.streamEnded || playback.decoderFailed)
+            // After the CD stream's EOF, the ring holds only that stream's old data, so the handle
+            // stays ended until a new stream starts. A clip that ended by itself, such as one the
+            // game read whole with sceCdRead (Drakengard's talking portraits), starts over: the
+            // next clip it is given is new data, and no CD stream start would reopen the handle.
+            if ((playback.streamEnded || playback.decoderFailed) && playback.cdStreamEofReached)
             {
                 resetState.sawInput = true;
                 resetState.streamEnded = true;
+                resetState.cdStreamEofReached = true;
                 resetState.cdStreamGeneration = playback.cdStreamGeneration;
             }
             playback = std::move(resetState);
@@ -2811,7 +2823,7 @@ namespace ps2_stubs
             a(key);
             MpegPlaybackState &p = state.playbackByMpeg[key];
             a(p.picturesServed, p.width, p.height, p.decodeMode, p.imageBufferAddr, p.sawInput, p.sawSequenceEnd,
-              p.videoDrained, p.streamEnded, p.decoderFailed, p.audioSubstreamType, p.cdStreamGeneration,
+              p.videoDrained, p.streamEnded, p.decoderFailed, p.cdStreamEofReached, p.audioSubstreamType, p.cdStreamGeneration,
               p.waitingForVideoSequenceHeader, p.videoSequenceSyncBuffer, p.pssBuffer, p.pssGuestAddrs,
               p.frameRateCode, p.frameRateExtensionN, p.frameRateExtensionD, p.hasFrameRateExtension,
               p.videoTimingScanBuffer, p.pictureIntervalQ32, p.nextPictureTickQ32, p.presentationEndTickQ32,

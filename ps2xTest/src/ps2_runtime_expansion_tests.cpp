@@ -751,6 +751,75 @@ void register_ps2_runtime_expansion_tests()
             runtime.requestStop();
         });
 
+        tc.Run("sceMpegReset reopens a handle whose clip ended without a CD stream", [](TestCase &t)
+        {
+            // Drakengard reads each talking-portrait clip whole with sceCdRead and plays them one
+            // after another on one handle, with sceMpegReset in between and no CD stream start.
+            PS2Runtime runtime;
+            std::vector<uint8_t> rdram(PS2_RAM_SIZE, 0u);
+            ps2_stubs::resetMpegStubState();
+
+            constexpr uint32_t kMpegAddr = 0x00123000u;
+            constexpr uint32_t kCallbackEntry = 0x00124000u;
+            constexpr uint32_t kPacketAddr = 0x00128000u;
+            constexpr uint32_t kEndAddr = 0x00129000u;
+
+            runtime.registerFunction(kCallbackEntry, &testRecordMpegStreamCallback);
+            runtime.registerFunction(kMpegCallbackStopPc, &testStopAfterMpegCallback);
+            auto prepareCallbackDispatch = [&]()
+            {
+                R5900Context idleContext{};
+                idleContext.pc = kMpegCallbackStopPc;
+                runtime.eeScheduler().reset(rdram.data(), idleContext);
+            };
+
+            R5900Context addCtx{};
+            setRegU32(addCtx, 4, kMpegAddr);
+            setRegU32(addCtx, 5, 0u);
+            setRegU32(addCtx, 6, 0u);
+            setRegU32(addCtx, 7, kCallbackEntry);
+            setRegU32(addCtx, 8, 0x11223344u);
+            ps2_stubs::sceMpegAddStrCallback(rdram.data(), &addCtx, &runtime);
+
+            const std::vector<uint8_t> packet = {
+                0x00u, 0x00u, 0x01u, 0xE0u, 0x00u, 0x0Bu, 0x80u, 0x00u, 0x00u,
+                0x00u, 0x00u, 0x01u, 0xB3u, 0x14u, 0x00u, 0xF0u, 0x13u};
+            std::memcpy(rdram.data() + kPacketAddr, packet.data(), packet.size());
+            const std::vector<uint8_t> programEnd = {0x00u, 0x00u, 0x01u, 0xB9u};
+            std::memcpy(rdram.data() + kEndAddr, programEnd.data(), programEnd.size());
+
+            auto demux = [&](uint32_t addr, uint32_t size)
+            {
+                R5900Context ctx{};
+                setRegU32(ctx, 4, kMpegAddr);
+                setRegU32(ctx, 5, addr);
+                setRegU32(ctx, 6, size);
+                setRegU32(ctx, 7, addr);
+                setRegU32(ctx, 8, size);
+                ps2_stubs::sceMpegDemuxPssRing(rdram.data(), &ctx, &runtime);
+                runtime.eeScheduler().run();
+            };
+
+            gMpegStreamCallbackCount.store(0u, std::memory_order_release);
+            prepareCallbackDispatch();
+            demux(kPacketAddr, static_cast<uint32_t>(packet.size()));
+            demux(kEndAddr, static_cast<uint32_t>(programEnd.size()));
+            t.Equals(gMpegStreamCallbackCount.load(std::memory_order_acquire), 1u,
+                     "the first clip should reach its callback");
+
+            R5900Context resetCtx{};
+            setRegU32(resetCtx, 4, kMpegAddr);
+            ps2_stubs::sceMpegReset(rdram.data(), &resetCtx, &runtime);
+
+            gMpegStreamCallbackCount.store(0u, std::memory_order_release);
+            prepareCallbackDispatch();
+            demux(kPacketAddr, static_cast<uint32_t>(packet.size()));
+            t.Equals(gMpegStreamCallbackCount.load(std::memory_order_acquire), 1u,
+                     "the next clip after sceMpegReset should reach its callback");
+
+            runtime.requestStop();
+        });
+
         tc.Run("sceMpegGetPicture blocks as a typed scheduler wait and resumes on EOF", [](TestCase &t)
         {
             PS2Runtime runtime;
