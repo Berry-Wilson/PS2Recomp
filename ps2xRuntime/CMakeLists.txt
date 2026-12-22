@@ -626,3 +626,19 @@ endif()
 install(DIRECTORY include/
     DESTINATION include
 )
+
+# VU1 microprogram translator. It links the runtime to share its VU1 decoding, with an empty function
+# table in place of a game's. Not part of a plain build: ask for the ps2x_vu1recomp target.
+if(NOT ANDROID AND NOT PS2X_IS_VITA)
+    add_executable(ps2x_vu1recomp EXCLUDE_FROM_ALL
+        tools/ps2_vu1recomp.cpp
+        tools/empty_function_table.cpp
+    )
+    target_link_libraries(ps2x_vu1recomp PRIVATE ps2_runtime)
+    if(MSVC)
+        target_link_options(ps2x_vu1recomp PRIVATE "/STACK:8388608")
+    elseif(MINGW)
+        target_link_options(ps2x_vu1recomp PRIVATE "-Wl,--stack,8388608" -static-libstdc++ -static-libgcc)
+    endif()
+    ps2x_stage_ffmpeg_runtime_dlls(ps2x_vu1recomp)
+endif()

@@ -2135,7 +2135,7 @@ void VU1Interpreter::run(uint8_t *vuCode, uint32_t codeSize,
                 t_verifyPacketsShadow.clear();
                 verifyDataBefore.assign(vuData, vuData + dataSize);
             }
-            const auto fn = reinterpret_cast<Vu1CompiledFn>(m_compiledImage);
+            const auto fn = reinterpret_cast<Vu1CompiledFn>(const_cast<void *>(m_compiledImage));
             switch (fn(*this, budgetEnd))
             {
             case Vu1CompiledResult::Ended:

@@ -604,6 +604,7 @@ static void dumpPresentedFramePcsx2(uint64_t tick)
     std::filesystem::create_directories(s_dir, ec);
     const std::string path = (std::filesystem::absolute(s_dir) /
                               ("frame_" + std::to_string(frameIndex) + "_tick" + std::to_string(tick) + ".png"))
+                                 .make_preferred() // PCSX2 needs backslashes; libc++ keeps forward slashes
                                  .string();
     if (ps2xPcsx2QueueSnapshot(path.c_str()))
         ++s_written;
